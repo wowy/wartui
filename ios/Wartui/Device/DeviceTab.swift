@@ -11,25 +11,33 @@ struct DeviceTab: View {
   let link: TextLine
   let notice: Notice?
   let device: DeviceModel
+  let settings: SettingsModel
+  let opening: DeviceOpening
   let send: (DeviceIntent) -> Void
+  let sendSettings: (SettingsIntent) -> Void
 
   @Environment(\.scenePhase) private var scenePhase
   @Environment(\.horizontalSizeClass) private var sizeClass
   @State private var sky: SkyWatch
   @State private var choice: NodeChoice
+  @State private var areSettingsOpen: Bool
 
-  /// `isSkyOpen` opens the satellites at once, and `openNode` the node in that slot, for a fixture.
   init(
-    stage: Stage, link: TextLine, notice: Notice?, device: DeviceModel, isSkyOpen: Bool = false,
-    openNode: UInt8? = nil, send: @escaping (DeviceIntent) -> Void
+    stage: Stage, link: TextLine, notice: Notice?, device: DeviceModel, settings: SettingsModel,
+    opening: DeviceOpening = DeviceOpening(), send: @escaping (DeviceIntent) -> Void,
+    sendSettings: @escaping (SettingsIntent) -> Void
   ) {
     self.stage = stage
     self.link = link
     self.notice = notice
     self.device = device
+    self.settings = settings
+    self.opening = opening
     self.send = send
-    _sky = State(initialValue: SkyWatch(isOpen: isSkyOpen))
-    _choice = State(initialValue: NodeChoice(slot: openNode))
+    self.sendSettings = sendSettings
+    _sky = State(initialValue: SkyWatch(isOpen: opening.isSkyOpen))
+    _choice = State(initialValue: NodeChoice(slot: opening.node))
+    _areSettingsOpen = State(initialValue: opening.hasSettingsOpen)
   }
 
   var body: some View {
@@ -37,6 +45,16 @@ struct DeviceTab: View {
       if DevicePhase(stage) == .connected { columns } else { screen }
     }
     .onChange(of: device.nodes.map(\.slot)) { choice.keep(among: device.nodes) }
+    .onChange(of: device.bridge == nil) { _, isGone in
+      if isGone { areSettingsOpen = false }
+    }
+    // Here and not on a column, which a window's width or a node's page can take off the screen.
+    .sheet(isPresented: $areSettingsOpen) {
+      DeviceSettingsSheet(
+        settings: settings, device: device.bridge, notice: shownNotice,
+        isForgetAsked: opening.isForgetAsked, send: sendSettings,
+        forgetPairings: { send(.forgetPairings) })
+    }
   }
 
   private var columns: some View {
@@ -98,7 +116,9 @@ struct DeviceTab: View {
   }
 
   @ViewBuilder private var connected: some View {
-    if let card = device.bridge { DeviceCard(card: card) }
+    if let card = device.bridge {
+      DeviceCard(card: card) { areSettingsOpen = true }
+    }
     NodeTilesCard(line: device.nodesLine, places: device.places, chosen: choice.slot) {
       choice.slot = $0
     }

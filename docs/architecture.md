@@ -521,7 +521,10 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   device, its nodes and its GPS receiver. `CarrierPlace` puts each node in its slot, for this
   tab's tiles and the Scan tab's pips. `SkyWatch` tells the core when the receiver's satellites
   are on screen. `DeviceTab` puts the connected device's screen and a node's (`NodeScreen`) in the
-  two columns of a split view, and `NodeChoice` holds which node is open. `Scan/` holds the Scan
+  two columns of a split view, and `NodeChoice` holds which node is open. It also presents
+  `DeviceSettingsSheet`, a form of the device's rows, its SD card and its pairings.
+  `DeviceSettings.swift` picks and names those rows and says which buttons the sheet's bar shows; the
+  core holds what is staged. `DeviceOpening` is what a fixture starts the tab with open. `Scan/` holds the Scan
   tab: `ScanAction` names each stage's
   buttons and the intent each sends, and the cards draw the binding's `ScanModel`. `Theme/` holds
   the look: the color, type and spacing tokens, the styles that put them on SwiftUI's own elements

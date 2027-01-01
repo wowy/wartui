@@ -5,22 +5,17 @@ import WartuiCore
 /// settings.
 struct DeviceCard: View {
   let card: BridgeCard
-  /// What the gear does. The card has no gear without it.
-  var openSettings: (() -> Void)?
+  let openSettings: () -> Void
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
-      if let openSettings {
-        HStack(alignment: .top, spacing: 14) {
-          nameAndLink.frame(minHeight: SettingsButton.side)
-          SettingsButton(action: openSettings)
-        }
-        // The gear is taller than the line beside it, so it reaches into the card's padding.
-        .padding(.top, -12)
-        .padding(.trailing, -6)
-      } else {
-        nameAndLink
+      HStack(alignment: .top, spacing: 14) {
+        nameAndLink.frame(minHeight: SettingsButton.side)
+        SettingsButton(action: openSettings)
       }
+      // The gear is taller than the line beside it, so it reaches into the card's padding.
+      .padding(.top, -12)
+      .padding(.trailing, -6)
       DeviceLines(lines: [card.firmware, card.uptime])
       DeviceLines(lines: [card.temperature, card.fan].compactMap(\.self))
       if let sd = card.sd { TonedText(sd) }
@@ -89,17 +84,12 @@ struct DeviceLines: View {
 #if DEBUG
   #Preview {
     if let card = SampleModel.connected.device.bridge {
-      GlassEffectContainer {
-        VStack(spacing: 12) {
-          DeviceCard(card: card) {}
-          DeviceCard(card: card)
-        }
-      }
-      .padding()
-      .themeFont(.body)
-      .foregroundStyle(.text)
-      .screenGround()
-      .tint(.wifi)
+      GlassEffectContainer { DeviceCard(card: card) {} }
+        .padding()
+        .themeFont(.body)
+        .foregroundStyle(.text)
+        .screenGround()
+        .tint(.wifi)
     }
   }
 #endif

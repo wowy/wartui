@@ -43,7 +43,7 @@ struct ValueRows: View {
 
 /// The label and its value at the two ends of a line, or the value under its label where a line is
 /// too short for both, as a large text size makes it.
-private struct ValueRowStyle: LabeledContentStyle {
+struct ValueRowStyle: LabeledContentStyle {
   func makeBody(configuration: Configuration) -> some View {
     ViewThatFits(in: .horizontal) {
       HStack(alignment: .firstTextBaseline, spacing: 16) {
@@ -61,7 +61,7 @@ private struct ValueRowStyle: LabeledContentStyle {
 }
 
 extension LabeledContentStyle where Self == ValueRowStyle {
-  fileprivate static var valueRow: ValueRowStyle { ValueRowStyle() }
+  static var valueRow: ValueRowStyle { ValueRowStyle() }
 }
 
 #Preview {

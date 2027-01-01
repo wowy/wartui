@@ -38,6 +38,9 @@ fixtures=(
   device-connected
   device-sky
   device-node
+  device-settings
+  device-settings-changed
+  device-settings-forget
   scan-idle
   scan-waiting
   scan-running

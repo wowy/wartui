@@ -37,8 +37,21 @@
       case .deviceSimulated: ShellFixture(tab: .device, model: SampleModel.idle)
       case .deviceConnected: ShellFixture(tab: .device, model: SampleModel.connected)
       case .deviceSky:
-        ShellFixture(tab: .device, model: SampleModel.connectedSky, isSkyOpen: true)
-      case .deviceNode: ShellFixture(tab: .device, model: SampleModel.connected, openNode: 3)
+        ShellFixture(
+          tab: .device, model: SampleModel.connectedSky, device: DeviceOpening(isSkyOpen: true))
+      case .deviceNode:
+        ShellFixture(tab: .device, model: SampleModel.connected, device: DeviceOpening(node: 3))
+      case .deviceSettings:
+        ShellFixture(
+          tab: .device, model: SampleModel.connected, device: DeviceOpening(hasSettingsOpen: true))
+      case .deviceSettingsChanged:
+        ShellFixture(
+          tab: .device, model: SampleModel.settingsChanged,
+          device: DeviceOpening(hasSettingsOpen: true))
+      case .deviceSettingsForget:
+        ShellFixture(
+          tab: .device, model: SampleModel.settingsChanged,
+          device: DeviceOpening(hasSettingsOpen: true, isForgetAsked: true))
       case .scanIdle: ShellFixture(tab: .scan, model: SampleModel.idle)
       case .scanWaiting: ShellFixture(tab: .scan, model: SampleModel.waiting)
       case .scanRunning: ShellFixture(tab: .scan, model: SampleModel.running)
@@ -58,22 +71,19 @@
   /// The real shell over a fake core, open on one tab.
   private struct ShellFixture: View {
     let tab: AppTab
-    let isSkyOpen: Bool
-    let openNode: UInt8?
+    let device: DeviceOpening
     @State private var store: AppStore
 
     init(
-      tab: AppTab, model: AppModel = SampleModel.noDevice, isSkyOpen: Bool = false,
-      openNode: UInt8? = nil
+      tab: AppTab, model: AppModel = SampleModel.noDevice, device: DeviceOpening = DeviceOpening()
     ) {
       self.tab = tab
-      self.isSkyOpen = isSkyOpen
-      self.openNode = openNode
+      self.device = device
       _store = State(initialValue: AppStore(core: FakeAppCore(model)))
     }
 
     var body: some View {
-      Shell(store: store, opening: tab, isSkyOpen: isSkyOpen, openNode: openNode)
+      Shell(store: store, opening: tab, device: device)
         .task { await store.follow() }
     }
   }

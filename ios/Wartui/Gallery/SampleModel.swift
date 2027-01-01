@@ -102,6 +102,20 @@
       model.scan.slots = 14
       model.scan.nodes = (0..<14).map { NodeMark(tile: $0, label: "N\($0 + 1)", tone: .ok) }
       model.scan.startLock = StartLock(wifi: nil, wifiBluetooth: nil)
+      model.settings.rows = [
+        row(.waitForFix, "on", group: .phone, kind: .switch(on: true)),
+        row(.rememberBridge, "on", group: .phone, kind: .switch(on: true)),
+        row(.pool, "US"), row(.planner, "weighted"),
+        row(.sparseNodes, "auto", canStepDown: false), row(.fan, "40%"),
+        row(
+          .wardriveEsp, "on", kind: .switch(on: true),
+          note: warning("any phone in range can connect")),
+        row(.sdLog, "on", kind: .switch(on: true)), row(.sdSpeed, "20 MHz"),
+        row(.gpsRate, "5 Hz", canStepUp: false),
+      ]
+      model.settings.bridgeTitle = text("device 44:C0")
+      model.settings.sd = text("SD 29.7 GB, 29.6 GB free")
+      model.settings.canFormatSd = true
     }
 
     /// A device over Bluetooth, one node stale and one place on the carrier empty, with a receiver.
@@ -111,6 +125,13 @@
       model.device.bridge?.firmware = text("firmware 3.1.8")
       model.device.bridge?.bonds = text("2 of 4 pairings used")
       model.device.bridge?.pairingOffered = false
+      model.device.bridge?.forgetConfirm = [
+        "forget every pairing?",
+        "the device will disconnect this iPhone. to reconnect, tap TRY AGAIN and pick the device "
+          + "again.",
+        "you must also pair every other phone and computer again. on all but an iPhone or iPad, "
+          + "first forget the device in Bluetooth settings.",
+      ].map(text)
       model.device.nodes.removeLast()
       model.device.nodes[3].status = warning("stale")
       model.device.nodes[3].tail = "57:84"
@@ -119,6 +140,14 @@
         status: ok("3D fix (DGPS)"),
         solution: ["9 satellites used", "12:34:56 UTC", "altitude 41 m", "speed 0 km/h"].map(text),
         sky: [])
+    }
+
+    /// The same device with a faster fan staged.
+    static let settingsChanged = connected.with { model in
+      for index in model.settings.rows.indices where model.settings.rows[index].row == .fan {
+        model.settings.rows[index].value = text("60%")
+      }
+      model.settings.dirty = true
     }
 
     /// The same device while its satellites are on screen.
@@ -219,6 +248,16 @@
         slot: tile, tile: tile, label: "N\(tile + 1)", status: ok("alive"), tail: "10:\(tile + 11)",
         firmware: text("v0.14.2"), share: text("1-11,36-48"), sightings: 48_912, batchesLost: 0,
         temperature: text("52 °C"), supply: nil, powerCycleLock: nil)
+    }
+
+    /// One of the settings, which steps both ways unless it is at an end.
+    private static func row(
+      _ row: SettingsRow, _ value: String, group: SettingsGroup = .bridge, kind: RowKind = .stepper,
+      canStepDown: Bool = true, canStepUp: Bool = true, note: TextLine? = nil
+    ) -> RowCard {
+      RowCard(
+        row: row, group: group, kind: kind, value: text(value), lock: nil, canStepDown: canStepDown,
+        canStepUp: canStepUp, note: note)
     }
 
     private static func text(_ text: String) -> TextLine { TextLine(text: text, tone: .text) }

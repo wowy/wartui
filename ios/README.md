@@ -81,6 +81,19 @@ gray, with the reason under it.
 On an iPhone, and in a narrow iPad window, the node opens as a page of its own. On a wider iPad it
 stands beside the device, and its tile is outlined.
 
+The gear on the device's card opens the device's settings:
+
+- **The settings**: channels, scan plan, sparse nodes, fan, WardriveESP, the SD debug log, the SD
+  speed, and the GPS update rate while the device has a receiver. A change waits for APPLY, and
+  DISCARD drops it. The sheet does not close until you tap one of them. A setting that cannot change
+  now says why in its value's place.
+- **The SD card**: its state, and FORMAT SD CARD, which asks first and erases it.
+- **The pairings**: how many the device holds, and FORGET ALL PAIRINGS, which asks first. The device
+  then forgets every phone and computer, this one included.
+
+The sheet closes by itself when the device goes. While only the link is down it stays open, with
+what cannot run locked.
+
 ### Scan
 
 **Before a capture, set Auto-Lock to Never** in iOS's Settings, under Display & Brightness, and keep
@@ -189,11 +202,11 @@ iOS empties `Library/Caches` when storage is very low.
 - Keep the link with the screen off or the app in the background, where iOS suspends the app
   ([§ "Scan"](#scan)).
 - Keep the screen on by itself during a capture.
-- Change a device's settings or forget every pairing it keeps.
 - Use the phone's location, so no sighting it records has a position from the phone.
 - Draw the map.
 - List, share, save, upload or delete captures.
-- Change a setting or enter an API key. Starting a new excluded list is the one exception.
+- Change one of the app's own settings or enter an API key. Starting a new excluded list is the one
+  exception. The device's settings are on the Device tab ([§ "Device"](#device)).
 - Update the device or its nodes.
 
 ## Tests and previews
@@ -204,9 +217,9 @@ xcodebuild test -project Wartui.xcodeproj -scheme Wartui \
   -destination 'platform=iOS Simulator,name=NAME'
 ```
 
-That runs the unit tests and the UI tests. Three UI tests run over a scratch store: a whole simulated
-capture by touch, a DISCONNECT that asks first while a capture runs, and an unreadable excluded list
-until a new one is started.
+That runs the unit tests and the UI tests. Four UI tests run over a scratch store: a whole simulated
+capture by touch, a DISCONNECT that asks first while a capture runs, the simulated device's settings,
+and an unreadable excluded list until a new one is started.
 
 `tools/ios/previews.sh OUT_DIR [FIXTURE...]` draws each fixture, or those named, as a PNG at three
 widths, on simulators it creates. [`.claude/rules/swift.md`](../.claude/rules/swift.md) holds the Swift standards.

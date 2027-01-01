@@ -105,6 +105,58 @@ extension AppUITests {
       }
     }
 
+    /// The real core over its simulated device. Every question is answered "no".
+    @Test func `device's settings stage a change until DISCARD, and ask before they destroy`()
+      throws
+    {
+      fixture.launchOverScratchStore()
+      defer { fixture.app.terminate() }
+      let app = fixture.app
+      let gear = app.buttons["device settings"]
+      let title = app.navigationBars["device settings"]
+      let done = app.buttons["DONE"]
+      let apply = app.buttons["APPLY"]
+      let fan = app.steppers["fan"]
+
+      #expect(fixture.appears(app.buttons["SIMULATE"]))
+      app.buttons["SIMULATE"].tap()
+      try #require(fixture.appears(gear))
+      #expect(gear.frame.height >= 44)
+      gear.tap()
+      try #require(fixture.appears(title))
+      #expect(fixture.appears(done))
+      #expect(!apply.exists)
+
+      let before = fan.value as? String
+      // Down, since the simulated device's fan is at its top.
+      fan.buttons["Decrement"].tap()
+      #expect(fixture.appears(apply))
+      #expect(!done.exists)
+      #expect(fan.value as? String != before)
+      app.buttons["DISCARD"].tap()
+      #expect(fixture.appears(done))
+      #expect(!apply.exists)
+      #expect(fan.value as? String == before)
+
+      for (button, asked) in [
+        ("FORMAT SD CARD", "erase everything on the "), ("FORGET ALL PAIRINGS", "forget every "),
+      ] {
+        let question = app.alerts.matching(NSPredicate(format: "label BEGINSWITH %@", asked))
+          .firstMatch
+        if !app.buttons[button].isHittable { app.swipeUp() }
+        app.buttons[button].tap()
+        try #require(fixture.appears(question), "\(button)")
+        #expect(question.buttons["yes"].exists, "\(button)")
+        question.buttons["no"].tap()
+        #expect(fixture.leaves(question), "\(button)")
+        #expect(title.exists, "\(button)")
+      }
+
+      done.tap()
+      #expect(fixture.leaves(title))
+      #expect(fixture.appears(app.buttons["DISCONNECT"]))
+    }
+
     @Test func `device tab's buttons scroll with its content at the largest text size`() {
       fixture.launch("device-problem", atLargestText: true)
       defer { fixture.app.terminate() }
