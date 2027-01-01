@@ -141,9 +141,6 @@
     "commit" : {
       "comment" : "The commit the app was built from, on the about card."
     },
-    "connecting" : {
-      "comment" : "The title of the card that says what a connect is doing."
-    },
     "file" : {
       "comment" : "The summary's row for the capture file's name."
     },

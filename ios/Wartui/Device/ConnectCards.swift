@@ -59,12 +59,12 @@ private struct PairedDeviceLabel: View {
   }
 }
 
-/// A connect under way: its steps, newest last.
+/// A connect under way: its steps, newest last. They say it is connecting, so the card has no title.
 struct ConnectingCard: View {
   let progress: [TextLine]
 
   var body: some View {
-    ConnectCard("connecting") { ToneLines(lines: progress) }
+    ConnectCard { ToneLines(lines: progress) }
   }
 }
 
@@ -100,19 +100,21 @@ private struct ToneLines: View {
   }
 }
 
-/// A card with a title over its content.
+/// A card with its content, under a title where it has one.
 private struct ConnectCard<Content: View>: View {
-  let title: LocalizedStringKey
+  let title: LocalizedStringKey?
   let content: Content
 
-  init(_ title: LocalizedStringKey, @ViewBuilder content: () -> Content) {
+  init(_ title: LocalizedStringKey? = nil, @ViewBuilder content: () -> Content) {
     self.title = title
     self.content = content()
   }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
-      Text(title).foregroundStyle(.textSecondary).accessibilityAddTraits(.isHeader)
+      if let title {
+        Text(title).foregroundStyle(.textSecondary).accessibilityAddTraits(.isHeader)
+      }
       content
     }
     .padding(Layout.cardPadding)
