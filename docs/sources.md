@@ -212,7 +212,7 @@ The fleet's sightings pass through no host deduplication.
 - **`rx_at` is when a host source heard the sighting**, and when the engine took a node's, which is
   as it was heard. A row's time and position are of one moment. So rows are not in `rx_at` order by
   `id`: a host source's can be up to 30 s earlier than the rows before it. The export sorts by
-  `rx_at`. A map's trail reads by `id`, and counts a late row's network without drawing to it
+  `rx_at`. A map's trail reads by `id`, and counts a host source's late row without drawing to it
   (`crates/wartui-core/src/trail.rs` `//!`). The peak rates of `wartui analyze` read the fleet's rows
   alone.
 

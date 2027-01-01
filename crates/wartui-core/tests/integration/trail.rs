@@ -206,9 +206,64 @@ fn trail_breaks_the_line_when_fixes_are_a_gap_apart() {
 }
 
 #[test]
-fn trail_breaks_the_line_when_the_clock_steps_back_further_than_a_late_row() {
-    // 30.001 s back, as after an NTP step: a break, where a late row is at most 30 s back.
-    let trail = trail_of(vec![wifi(A, 0, 0.0), wifi(A, 1_000, 10.0), wifi(A, -29_001, 20.0)]);
+fn trail_breaks_the_line_when_the_clock_steps_back_past_the_gap() {
+    // 11 s back, as after an NTP step: a break, not a segment that never cuts by time.
+    let trail = trail_of(vec![wifi(A, 0, 0.0), wifi(A, 1_000, 10.0), wifi(A, -10_000, 20.0)]);
+    assert_eq!(trail.closed().len(), 1);
+    assert_eq!(trail.closed()[0].ended_ms, EPOCH_MS + 1_000);
+    let rest = open(&trail);
+    assert!(!rest.joins_previous);
+    assert_eq!((rest.started_ms, rest.ended_ms), (EPOCH_MS - 10_000, EPOCH_MS - 10_000));
+    assert_eq!(rest.points, vec![north(20.0)]);
+}
+
+#[test]
+fn trail_continues_a_segment_when_the_clock_steps_back_a_little() {
+    // 10 s back exactly is no gap, and the segment's end stays at its latest row.
+    let trail = trail_of(vec![wifi(A, 0, 0.0), wifi(A, 8_000, 10.0), wifi(A, -2_000, 20.0)]);
+    assert!(trail.closed().is_empty());
+    let segment = open(&trail);
+    assert_eq!(segment.points, vec![north(0.0), north(10.0), north(20.0)]);
+    assert_eq!((segment.started_ms, segment.ended_ms), (EPOCH_MS, EPOCH_MS + 8_000));
+}
+
+/// `record` as a phone heard it.
+fn from_phone(record: Record) -> Record {
+    let Record::Observation(seen) = record else { unreachable!() };
+    Record::Observation(Observation { origin: Origin::Host(SourceId(2)), raw_body: None, ..seen })
+}
+
+#[test]
+fn trail_resumes_at_once_when_the_clock_steps_back_under_nodes() {
+    // A minute's drive whose clock goes back 25 s at its 30th second, less than a phone's row may
+    // be late. Alone, then with a phone's rows 3 s late by the clock as it is at each.
+    let at_ms = |secs: i64| secs * 1_000 - if secs >= 30 { 25_000 } else { 0 };
+    let nodes: Vec<_> = (0..60).map(|secs| wifi(A, at_ms(secs), secs as f64 * 10.0)).collect();
+    let late = |secs: i64| from_phone(wifi(B, at_ms(secs) - 3_000, secs as f64 * 10.0 - 30.0));
+    let mixed = nodes.iter().cloned().zip(0i64..).flat_map(|(row, secs)| [row, late(secs)]);
+
+    for records in [nodes.clone(), mixed.collect()] {
+        let trail = trail_of(records);
+        let segments: Vec<_> = trail.closed().iter().cloned().chain(trail.open()).collect();
+
+        let breaks: Vec<_> = segments[1..].iter().filter(|s| !s.joins_previous).collect();
+        assert_eq!(breaks.len(), 1);
+        assert_eq!(breaks[0].started_ms, EPOCH_MS + 5_000, "at the first row after the step");
+        assert_eq!(breaks[0].points[0], north(300.0));
+        // Every row's place, each segment's carried point aside.
+        let drawn: Vec<_> = segments
+            .iter()
+            .flat_map(|s| s.points.iter().skip(usize::from(s.joins_previous)).copied())
+            .collect();
+        assert_eq!(drawn, (0..60).map(|secs| north(f64::from(secs) * 10.0)).collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn trail_breaks_the_line_when_a_phones_row_is_further_back_than_a_late_one() {
+    // 30.001 s back follows a clock stepped back, where a late row is at most 30 s back.
+    let rows = [wifi(A, 0, 0.0), wifi(A, 1_000, 10.0), wifi(A, -29_001, 20.0)];
+    let trail = trail_of(rows.map(from_phone).to_vec());
     assert_eq!(trail.closed().len(), 1);
     assert_eq!(trail.closed()[0].ended_ms, EPOCH_MS + 1_000);
     let rest = open(&trail);
@@ -218,28 +273,17 @@ fn trail_breaks_the_line_when_the_clock_steps_back_further_than_a_late_row() {
 }
 
 #[test]
-fn trail_holds_the_line_still_when_the_clock_steps_back_a_little() {
-    // 30 s back exactly reads as a late row, and the line goes on once the clock catches up. A row
-    // at the last one's own time is not behind it.
-    let trail = trail_of(vec![
-        wifi(A, 0, 0.0),
-        wifi(A, 8_000, 10.0),
-        wifi(B, -22_000, 20.0),
-        wifi(A, 8_000, 30.0),
-    ]);
+fn trail_holds_the_line_still_when_a_phones_row_is_late() {
+    // 30 s back exactly is late. With no node, so is every row after a clock stepped back that far,
+    // and the line goes on once it catches up. A row at the last one's own time is not behind it.
+    let rows =
+        [wifi(A, 0, 0.0), wifi(A, 8_000, 10.0), wifi(B, -22_000, 20.0), wifi(A, 8_000, 30.0)];
+    let trail = trail_of(rows.map(from_phone).to_vec());
     assert!(trail.closed().is_empty());
     let segment = open(&trail);
     assert_eq!(segment.points, vec![north(0.0), north(10.0), north(30.0)]);
     assert_eq!((segment.started_ms, segment.ended_ms), (EPOCH_MS, EPOCH_MS + 8_000));
     assert_eq!(segment.heard_aps, 2);
-}
-
-/// A phone's sighting of `bssid`, heard `at_ms` into the capture where [`drive`] was then.
-fn phone_wifi(bssid: Mac, at_ms: i64) -> Record {
-    let Record::Observation(seen) = wifi(bssid, at_ms, at_ms as f64 / 100.0) else {
-        unreachable!()
-    };
-    Record::Observation(Observation { origin: Origin::Host(SourceId(2)), raw_body: None, ..seen })
 }
 
 #[test]
@@ -254,7 +298,8 @@ fn trail_draws_the_nodes_line_when_a_phones_late_rows_come_between() {
         if secs >= 30 && secs % 7 == 0 {
             for late_ms in [30_000, 6_400, 100] {
                 phones += 1;
-                mixed.push(phone_wifi(ap(phones), secs * 1_000 - late_ms));
+                let heard_ms = secs * 1_000 - late_ms;
+                mixed.push(from_phone(wifi(ap(phones), heard_ms, heard_ms as f64 / 100.0)));
             }
         }
     }

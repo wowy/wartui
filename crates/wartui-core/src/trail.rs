@@ -20,19 +20,24 @@
 //! **A late row counts its network and draws nothing.** A host source's sighting is stored at the
 //! time it was heard and placed where the host was then, and reaches the store up to 30 s later
 //! ([`MAX_AGE`]), among rows from further along. Drawn in `id` order, the line would run back to it
-//! and out again at each one. So a row earlier than the last that was not late, by up to 30 s, adds
+//! and out again at each one. So a host source's row up to 30 s earlier than the last one drawn adds
 //! its network to the open segment and no point, and breaks, cuts and times nothing. That segment
-//! can be a few past where the network was heard, since a closed one never changes. A host clock
-//! stepped back by 30 s or less reads the same, so the line holds still until the clock catches up.
+//! can be a few past where the network was heard, since a closed one never changes.
+//!
+//! **A node's row is never late**: it is stored as it is heard. One earlier than the last follows a
+//! host clock stepped back, and is drawn, so the line goes on by the clock as it is now and a host
+//! source's rows are judged against that. In a capture with host sources alone, a step back of 30 s
+//! or less cannot be told from late rows, so the line holds still until the clock catches up.
 //!
 //! Every other row is judged before it is added ([`TrailRules`] holds the numbers):
 //!
 //! - **A break**, more than 10 s after or 250 m from the last positioned Wi-Fi row, late ones aside,
 //!   is a lost fix or a position that jumped. The line breaks there, since drawing across it would
 //!   invent a road. A stretch with no Wi-Fi heard for over 10 s breaks it too: the store has no
-//!   position between sightings, and a straight line across the gap would not follow the road. A row
-//!   more than 30 s earlier follows a host clock stepped back, and breaks the line rather than
-//!   stalling it until the clock catches up.
+//!   position between sightings, and a straight line across the gap would not follow the road. 10 s
+//!   counts either way, so a host clock stepped back further breaks the line rather than stalling the
+//!   time cut until the clock catches up. A smaller step back is no gap, and a segment's end never
+//!   falls before its start.
 //! - **A cut**, once a segment's path reaches 100 m or its first row is 30 s old, closes it and opens
 //!   one that joins it, starting at its last point so the line has no hole. 100 m colors the map
 //!   finely enough to tell one street from the next. The time cut closes segments for a parked or
@@ -64,6 +69,7 @@ use wartui_proto::mac::Mac;
 
 use crate::distinct::Distinct;
 use crate::export::names_access_point;
+use crate::record::SourceId;
 use crate::source::MAX_AGE;
 use crate::store::parse_kind;
 
@@ -71,8 +77,8 @@ use crate::store::parse_kind;
 const EARTH_RADIUS_M: f64 = 6_371_000.0;
 
 /// The rows a trail is built from, past a row id, in commit order, a batch at a time.
-const SELECT_ROWS: &str = "SELECT id, rx_at, bssid, kind, lat, lon, accuracy FROM observation \
-     WHERE id > ?1 ORDER BY id LIMIT ?2";
+const SELECT_ROWS: &str = "SELECT id, rx_at, bssid, kind, lat, lon, accuracy, source \
+     FROM observation WHERE id > ?1 ORDER BY id LIMIT ?2";
 
 /// Rows read per statement by [`read`].
 const BATCH_ROWS: u32 = 10_000;
@@ -128,7 +134,7 @@ pub struct TrailSegment {
     pub heat: Heat,
     /// `rx_at` of its first row, in Unix milliseconds.
     pub started_ms: i64,
-    /// `rx_at` of its last row that was not late, in Unix milliseconds.
+    /// The latest `rx_at` of the rows drawn on it, in Unix milliseconds.
     pub ended_ms: i64,
     /// Whether the line runs on from the previous segment: false after a break.
     pub joins_previous: bool,
@@ -137,10 +143,11 @@ pub struct TrailSegment {
 /// Where segments break and cut, how points thin, and where heat changes bucket.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrailRules {
-    /// A row more than this after the last breaks the line.
+    /// A row more than this after the last breaks the line, and so does one more than this before
+    /// it, a clock stepped back.
     pub break_after_ms: i64,
-    /// A row up to this before the last is late: it counts its network and draws nothing. One
-    /// further back follows a clock stepped back, and breaks the line.
+    /// A host source's row up to this before the last is late: it counts its network and draws
+    /// nothing. A node's row never is.
     pub late_within_ms: i64,
     /// A row more than this from the last breaks the line.
     pub break_beyond_m: f64,
@@ -187,7 +194,7 @@ struct Open {
 
 impl Open {
     /// Keep `point` if it is at least `keep_from_m` from the last kept one, and note the row's
-    /// time.
+    /// time. The end never moves back, so a row stepped back in time leaves it.
     fn add(&mut self, rx_at: i64, point: TrailPoint, keep_from_m: f64) {
         match self.points.last() {
             None => self.points.push(point),
@@ -199,7 +206,7 @@ impl Open {
                 }
             }
         }
-        self.ended_ms = rx_at;
+        self.ended_ms = self.ended_ms.max(rx_at);
     }
 
     fn segment(&self, heard: usize, rules: &TrailRules) -> TrailSegment {
@@ -279,10 +286,17 @@ impl TrailBuilder {
         self.distinct.estimate()
     }
 
-    /// Add one positioned Wi-Fi row, its accuracy in meters when known, and `bssid` when it names
-    /// an access point.
-    fn push(&mut self, rx_at: i64, point: TrailPoint, accuracy_m: Option<f64>, bssid: Option<Mac>) {
-        if !self.is_late(rx_at) {
+    /// Add one positioned Wi-Fi row of `source`'s, its accuracy in meters when known, and `bssid`
+    /// when it names an access point.
+    fn push(
+        &mut self,
+        source: SourceId,
+        rx_at: i64,
+        point: TrailPoint,
+        accuracy_m: Option<f64>,
+        bssid: Option<Mac>,
+    ) {
+        if !self.is_late(source, rx_at) {
             self.draw(rx_at, point, accuracy_m);
         }
         if let Some(mac) = bssid {
@@ -291,12 +305,13 @@ impl TrailBuilder {
         }
     }
 
-    /// Whether a row at `rx_at` was heard before the last one drawn, by no more than a host
-    /// source's sighting may be.
-    fn is_late(&self, rx_at: i64) -> bool {
-        self.last_fix.is_some_and(|(at, _)| {
-            (1..=self.rules.late_within_ms).contains(&at.saturating_sub(rx_at))
-        })
+    /// Whether a host source's row at `rx_at` was heard before the last one drawn, by no more than
+    /// its sighting may be.
+    fn is_late(&self, source: SourceId, rx_at: i64) -> bool {
+        source != SourceId::FLEET
+            && self.last_fix.is_some_and(|(at, _)| {
+                (1..=self.rules.late_within_ms).contains(&at.saturating_sub(rx_at))
+            })
     }
 
     /// Run the line on to a row at `point`, breaking or cutting it there as the rules say.
@@ -324,10 +339,9 @@ impl TrailBuilder {
 
     fn judge(&self, open: &Open, rx_at: i64, point: TrailPoint) -> Judgment {
         let rules = &self.rules;
-        // A late row does not get here, so an earlier one follows a clock stepped back.
+        // Both ways: a late row does not get here, so an earlier one follows a clock stepped back.
         let broken = self.last_fix.is_some_and(|(at, last)| {
-            rx_at < at
-                || rx_at.saturating_sub(at) > rules.break_after_ms
+            rx_at.saturating_sub(at).saturating_abs() > rules.break_after_ms
                 || distance_m(last, point) > rules.break_beyond_m
         });
         if broken {
@@ -405,7 +419,7 @@ fn read_batch(conn: &Connection, into: &mut TrailBuilder, limit: u32) -> rusqlit
             .ok()
             .and_then(|blob| Mac::try_from(blob).ok())
             .filter(names_access_point);
-        into.push(rx_at, TrailPoint { lat, lon }, row.get(6)?, bssid);
+        into.push(SourceId(row.get(7)?), rx_at, TrailPoint { lat, lon }, row.get(6)?, bssid);
     }
     Ok(read)
 }
@@ -465,7 +479,7 @@ mod tests {
     fn trail_keeps_one_point_when_steps_are_under_thinning() {
         let mut trail = TrailBuilder::new(TrailRules::default());
         for n in 0..10 {
-            trail.push(n * 100, at(n as f64 * 0.4 * DEG_PER_M, 0.0), None, None);
+            trail.push(SourceId::FLEET, n * 100, at(n as f64 * 0.4 * DEG_PER_M, 0.0), None, None);
         }
         // Each step is 0.4 m from the kept point, so the first point stands until 5 m.
         let open = trail.open().expect("an open segment");
@@ -475,10 +489,10 @@ mod tests {
     #[test]
     fn trail_keeps_a_point_when_it_reaches_thinning_distance() {
         let mut trail = TrailBuilder::new(TrailRules::default());
-        trail.push(0, at(0.0, 0.0), None, None);
-        trail.push(100, at(4.0 * DEG_PER_M, 0.0), None, None);
-        trail.push(200, at(5.5 * DEG_PER_M, 0.0), None, None);
-        trail.push(300, at(8.0 * DEG_PER_M, 0.0), None, None);
+        trail.push(SourceId::FLEET, 0, at(0.0, 0.0), None, None);
+        trail.push(SourceId::FLEET, 100, at(4.0 * DEG_PER_M, 0.0), None, None);
+        trail.push(SourceId::FLEET, 200, at(5.5 * DEG_PER_M, 0.0), None, None);
+        trail.push(SourceId::FLEET, 300, at(8.0 * DEG_PER_M, 0.0), None, None);
         let open = trail.open().expect("an open segment");
         // 4 m is dropped, 5.5 m kept, and 8 m is 2.5 m from it, dropped.
         assert_eq!(open.points, vec![at(0.0, 0.0), at(5.5 * DEG_PER_M, 0.0)]);
