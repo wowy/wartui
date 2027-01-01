@@ -1210,26 +1210,29 @@ async fn app_marks_last_device_connected_when_disconnected_with_two_set_up() {
 
 #[tokio::test(start_paused = true)]
 async fn app_drops_listing_when_it_answers_with_the_picker_on_screen() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let (radio, picker) = (Forgetting::iphone(2), Arc::new(Picking::default()));
-    radio.picked();
-    radio.hold_listings(true);
-    let app = with_picker(dir.path(), radio.clone(), &picker);
-    app.send(Intent::Device(DeviceIntent::FindBridges)).expect("the app takes it");
-    until(&app, |model| model.device.connect.searching).await;
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    assert_eq!(radio.listings(), 1, "the start's list");
-    let before = app.model().value.device;
+    // The list is the pick's own however it closed.
+    for outcome in [Ok(None), Err(RadioError::new(RadioErrorKind::Other, POISON))] {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (radio, picker) = (Forgetting::iphone(2), Arc::new(Picking::default()));
+        radio.picked();
+        radio.hold_listings(true);
+        let app = with_picker(dir.path(), radio.clone(), &picker);
+        app.send(Intent::Device(DeviceIntent::FindBridges)).expect("the app takes it");
+        until(&app, |model| model.device.connect.searching).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(radio.listings(), 1, "the start's list");
+        let before = app.model().value.device;
 
-    radio.hold_listings(false);
-    tokio::time::sleep(Duration::from_secs(60)).await;
-    assert_eq!(app.model().value.device, before);
+        radio.hold_listings(false);
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(app.model().value.device, before);
 
-    picker.close(Ok(None));
-    let model = until(&app, |model| model.device.connect.searched).await.value;
-    assert_eq!(listed(&model), [radio.key()]);
-    assert_eq!(radio.listings(), 2, "the pick's own list");
-    app.shutdown().await;
+        picker.close(outcome);
+        let model = until(&app, |model| model.device.connect.searched).await.value;
+        assert_eq!(listed(&model), [radio.key()]);
+        assert_eq!(radio.listings(), 2, "the pick's own list");
+        app.shutdown().await;
+    }
 }
 
 #[tokio::test(start_paused = true)]

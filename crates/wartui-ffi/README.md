@@ -338,8 +338,9 @@ of it is refused with a notice, and `AllNew` leaves it out.
   - `connect` to a device not set up answers `RadioErrorKind.NoBond` before connecting, whatever
     `mayPair` is.
   - `known` lists the devices set up, each with its `id`. The OS lists no service data, so the
-    adapter keeps each `id` itself. The core asks at start too, before any scan, and whenever a
-    device is disconnected. Hold the request while the OS has no list yet: the core waits 5 s.
+    adapter keeps each `id` itself. The core asks before any scan too: at a start that connects
+    nothing, and each time a connect or a link ends. Hold the request while the OS has no list yet:
+    the core waits 5 s.
   - A lost bond the OS does not name may show as a link that drops right after it connects, before
     `discover` answers. Report `RadioErrorKind.PeerForgotBond` only when that repeats, since range
     ends a link too.
