@@ -148,9 +148,30 @@ waits that out rather than reporting Bluetooth off.
 
 The rule of two in a row is a recommendation from the six drops above, not a measured threshold.
 
+## The app on the phone
+
+The Wartui app itself, measured the evening of 2026-12-31 on the same iPhone against device `9D:6C`,
+on bridge firmware 3.1.8. The times come from the app's log.
+
+| What the operator did | What the app did |
+|---|---|
+| Picked the device | Connected at MTU 247 in 1.1 to 1.3 s, with no second pairing |
+| DISCONNECT, then tapped the device in the list | Listed it at once, and connected in 1.1 s |
+| Opened the app, the device set up before | Connected by itself in 1 s |
+| Opened the app with the device off, then powered it | Said `the device is not answering` after 10 s, and connected by itself once the device was up |
+| Cut the device's power for 26 s during a capture | Said the connection dropped, then connected and resumed the scan. No row was lost |
+| Bluetooth off in Control Center | Nothing: the link stayed up, and data kept coming |
+| Bluetooth off in Settings, then on | Said `Bluetooth is off` after 1 s, and connected by itself once it was on |
+| FIND DEVICES with Bluetooth off | iOS's picker said so, and offered to turn it on |
+| Closed the picker with nothing picked | No error |
+| Forgot the device in Settings, then opened the app | Said the phone has no pairing. TRY AGAIN showed the picker, which paired it |
+| Cleared the device's pairings from a computer | Named the lost pairing after the second drop, 3.5 s from the first. A capture stayed open and lost no row |
+| TRY AGAIN after that | iOS asked to remove the device. The picker then paired it in one run of two; the other is the stuck picker in § "Failures" |
+
 ## Not measured
 
 - The window closing while the picker is open.
 - A link lost to range while the picker pairs.
-- An iPad, or another iOS version.
+- An iPad, a second device in the app, or another iOS version.
+- The app's 5 s limit against a picker that is really stuck. Only its tests cover it.
 - The picker's own rename, which may stay on the phone.
