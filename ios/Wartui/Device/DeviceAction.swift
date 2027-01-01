@@ -58,6 +58,14 @@ nonisolated enum DeviceAction: Hashable, Sendable {
     }
   }
 
+  /// Whether the button is the screen's green one. TRY AGAIN is while the problem card shows it.
+  func isGreen(in device: DeviceModel) -> Bool {
+    switch self {
+    case .findDevices: device.connect.problem?.retry == nil
+    case .simulate, .cancel, .disconnect: false
+    }
+  }
+
   /// The line beside the button.
   func hint(in device: DeviceModel) -> TextLine? {
     switch self {

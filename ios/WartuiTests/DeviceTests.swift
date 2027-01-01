@@ -72,6 +72,26 @@
           }))
     }
 
+    @Test func `FIND DEVICES is the green button when no TRY AGAIN shows`() {
+      let retryless = device {
+        $0.connect.problem = SampleModel.problem.device.connect.problem
+        $0.connect.problem?.bridge = nil
+      }
+
+      #expect(DeviceAction.findDevices.isGreen(in: device()))
+      #expect(DeviceAction.findDevices.isGreen(in: retryless))
+    }
+
+    @Test func `FIND DEVICES is not the green button when TRY AGAIN shows`() {
+      #expect(!DeviceAction.findDevices.isGreen(in: SampleModel.problem.device))
+    }
+
+    @Test(arguments: [DeviceAction.simulate, .cancel, .disconnect])
+    func `other device actions are never the green button`(action: DeviceAction) {
+      #expect(!action.isGreen(in: device()))
+      #expect(!action.isGreen(in: SampleModel.problem.device))
+    }
+
     @Test func `find hint stands by FIND DEVICES alone`() {
       let hint = TextLine(text: "power-cycle it", tone: .hint)
       let hinted = device { $0.connect.findHint = hint }

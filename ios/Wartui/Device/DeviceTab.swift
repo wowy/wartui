@@ -71,9 +71,10 @@ private struct DeviceButton: View {
 
   @ViewBuilder private var styled: some View {
     let button = Button(action.title(in: device), action: tap)
-    switch action {
-    case .findDevices: button.buttonStyle(.action(.start))
-    case .simulate, .cancel, .disconnect: button.buttonStyle(.secondaryAction)
+    if action.isGreen(in: device) {
+      button.buttonStyle(.action(.start))
+    } else {
+      button.buttonStyle(.secondaryAction)
     }
   }
 
