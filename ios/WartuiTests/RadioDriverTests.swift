@@ -228,6 +228,25 @@ struct RadioDriverTests {
     #expect(central.made == 0)
   }
 
+  /// iOS may still have a device in the session as it says that the operator forgot it.
+  @Test func `radio driver leaves out a device when it was forgotten and the session still has it`()
+    async
+  {
+    let (other, octets) = (UUID(), Data([0x96, 0xC4]))
+    let forgotten = bench.session.accessories[0]
+    bench.ids.save(octets, for: other)
+    bench.session.accessories.append(Accessory(identifier: other, label: "wartui 96:C4"))
+    bench.session.send(.activated)
+
+    bench.session.send(.removed(forgotten))
+    driver.known(request: 1)
+    await driver.settle()
+
+    let left = Heard(peer: other.uuidString, id: octets, name: "wartui 96:C4", live: false)
+    #expect(bench.session.accessories.contains(forgotten))
+    #expect(radio.answers(to: 1) == [.known(bridges: [left])])
+  }
+
   // MARK: The central
 
   @Test func `radio driver makes one central when several requests need it`() async throws {

@@ -40,12 +40,15 @@ extension BluetoothDriver: RadioDriver {
     }
   }
 
+  /// Leaves out an accessory whose octets are not kept. iOS may still list one it has just said was
+  /// forgotten, and the binding would fill in the octets it remembers.
   nonisolated func known(request: UInt64) {
     start(request) { driver in
-      let devices = driver.session.accessories.map {
-        Heard(
-          peer: $0.identifier.uuidString, id: driver.ids.octets(for: $0.identifier), name: $0.label,
-          live: false)
+      let devices = driver.session.accessories.compactMap { accessory in
+        driver.ids.octets(for: accessory.identifier).map {
+          Heard(
+            peer: accessory.identifier.uuidString, id: $0, name: accessory.label, live: false)
+        }
       }
       driver.answer(request, .known(bridges: devices))
     }
