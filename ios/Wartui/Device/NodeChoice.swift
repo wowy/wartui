@@ -9,7 +9,11 @@ nonisolated struct NodeChoice: Equatable, Sendable {
   }
 
   /// Lets go of a node that has left `nodes`, so one that comes back does not open by itself.
-  mutating func keep(among nodes: [NodeCard]) {
+  ///
+  /// A capture's start and its stop each begin with the device there and no nodes yet, which is no
+  /// node leaving. With no device, no nodes means they are gone.
+  mutating func keep(among nodes: [NodeCard], hasDevice: Bool) {
+    if nodes.isEmpty && hasDevice { return }
     if node(among: nodes) == nil { slot = nil }
   }
 }
