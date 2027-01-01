@@ -5,6 +5,24 @@ import XCUIAutomation
 @Suite(.serialized)
 enum AppUITests {}
 
+/// The text size the app under test is launched at.
+enum TextSize {
+  case standard
+  /// The largest of the normal sizes.
+  case large
+  /// The largest of the accessibility sizes.
+  case largest
+
+  fileprivate var arguments: [String] {
+    switch self {
+    case .standard: []
+    case .large: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"]
+    case .largest:
+      ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+    }
+  }
+}
+
 /// The app under test, opened on a fixture or over a scratch store, so no test reads the
 /// simulator's stored settings.
 @MainActor
@@ -15,13 +33,8 @@ struct FixtureApp {
 
   /// A test that launches ends its app too (`defer`). Left running, it is ended while the next
   /// test's is starting, and takes that one with it.
-  func launch(_ fixture: String, atLargestText: Bool = false) {
-    app.launchArguments = ["-WartuiFixture", fixture]
-    if atLargestText {
-      app.launchArguments += [
-        "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
-      ]
-    }
+  func launch(_ fixture: String, at textSize: TextSize = .standard) {
+    app.launchArguments = ["-WartuiFixture", fixture] + textSize.arguments
     app.launch()
   }
 
@@ -29,14 +42,32 @@ struct FixtureApp {
   ///
   /// Each of `settings` is what its key holds for the whole launch: `UserDefaults` reads
   /// `-NAME VALUE` pairs ahead of what is stored, and gives a plain word as text.
-  func launchOverScratchStore(settings: [String: String] = [:]) {
+  func launchOverScratchStore(
+    settings: [String: String] = [:], at textSize: TextSize = .standard
+  ) {
     app.launchArguments =
       ["-WartuiStore", "scratch"] + settings.flatMap { ["-\($0.key)", $0.value] }
+      + textSize.arguments
     app.launch()
   }
 
+  /// A tab's button in an iPhone's bar or in iPadOS's floating one, or its cell in the sidebar that
+  /// takes the floating bar's place. iPadOS exposes no `TabBar` element for either of its own.
   func tab(_ name: String) -> XCUIElement {
-    app.tabBars.buttons[name].firstMatch
+    let kinds = [XCUIElement.ElementType.button, .cell].map(\.rawValue)
+    return app.descendants(matching: .any)
+      .matching(NSPredicate(format: "label == %@ AND elementType IN %@", name, kinds))
+      .firstMatch
+  }
+
+  /// Opens a tab. An iPad mini in portrait has no room for the floating bar's last one, which takes
+  /// a tap once the bar is dragged along.
+  func open(tab name: String) {
+    let tab = tab(name)
+    tab.tap()
+    guard !tab.isSelected, !tab.wait(for: \.isSelected, toEqual: true, timeout: 2) else { return }
+    self.tab("Captures").press(forDuration: 0.1, thenDragTo: self.tab("Device"))
+    tab.tap()
   }
 
   func element(_ identifier: String) -> XCUIElement {

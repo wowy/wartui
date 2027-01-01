@@ -13,14 +13,13 @@ extension AppUITests {
 
       #expect(fixture.appears(fixture.tab("Device")))
       #expect(fixture.tab("Device").isSelected)
-      #expect(fixture.app.tabBars.buttons.count == 5)
       // Each tab beside words only its screen shows.
       for (name, words) in [
         ("Scan", "connect a device first"), ("Map", "No position yet"),
         ("Settings", "about"),
         ("Captures", "no captures yet"),
       ] {
-        fixture.tab(name).tap()
+        fixture.open(tab: name)
         #expect(fixture.appears(fixture.app.staticTexts[words]), "\(name)")
         #expect(fixture.tab(name).isSelected, "\(name)")
       }
@@ -44,12 +43,12 @@ extension AppUITests {
       let question = app.alerts["Start a new list?"]
 
       #expect(fixture.appears(fixture.tab("Scan")))
-      fixture.tab("Scan").tap()
+      fixture.open(tab: "Scan")
       #expect(fixture.appears(lock))
       #expect(!app.buttons["START WIFI"].isEnabled)
 
       // "no" keeps the stored list, and the button can ask again.
-      fixture.tab("Settings").tap()
+      fixture.open(tab: "Settings")
       #expect(fixture.appears(fault))
       startNewList.tap()
       #expect(fixture.appears(question.buttons["no"]))
@@ -68,7 +67,7 @@ extension AppUITests {
       #expect(!fault.exists)
       #expect(fixture.leaves(question))
 
-      fixture.tab("Scan").tap()
+      fixture.open(tab: "Scan")
       #expect(fixture.appears(app.staticTexts["connect a device first"]))
       #expect(!lock.exists)
     }

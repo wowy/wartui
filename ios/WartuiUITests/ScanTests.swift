@@ -44,7 +44,7 @@ extension AppUITests {
       app.buttons["SIMULATE"].tap()
       #expect(fixture.appears(app.staticTexts["simulated"]))
 
-      fixture.tab("Scan").tap()
+      fixture.open(tab: "Scan")
       // Locked until a node is ready.
       #expect(fixture.unlocks(start))
       start.tap()

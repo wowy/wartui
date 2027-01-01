@@ -75,8 +75,13 @@ extension AppUITests {
 
       #expect(fixture.appears(tile))
       let isCompact = app.windows.firstMatch.horizontalSizeClass == .compact
-      let title = isCompact ? app.navigationBars["N4"] : app.staticTexts["N4"]
+      // In the node's own column, since the tile holds the same text.
+      let title =
+        isCompact
+        ? app.navigationBars["N4"]
+        : app.scrollViews.containing(.button, identifier: "POWER-CYCLE N4").staticTexts["N4"]
       #expect(app.staticTexts["tap a node"].exists == !isCompact)
+      #expect(!title.exists)
       #expect(!tile.isSelected)
       tile.tap()
       #expect(fixture.appears(title))
@@ -116,6 +121,35 @@ extension AppUITests {
         #expect(tile.isSelected)
         #expect(disconnect.isHittable)
       }
+    }
+
+    /// The real core over its simulated device. Its notice names the node in the slot it was sent.
+    @Test func `POWER-CYCLE's yes goes to the open node's slot`() throws {
+      fixture.launchOverScratchStore()
+      defer { fixture.app.terminate() }
+      let app = fixture.app
+      let tile = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'N4, '")).firstMatch
+      let question = app.alerts["Power-cycle N4?"]
+
+      #expect(fixture.appears(app.buttons["SIMULATE"]))
+      app.buttons["SIMULATE"].tap()
+      try #require(fixture.appears(tile))
+      tile.tap()
+      try #require(fixture.appears(app.buttons["POWER-CYCLE N4"]))
+      app.buttons["POWER-CYCLE N4"].tap()
+      try #require(fixture.appears(question))
+      question.buttons["yes"].tap()
+
+      #expect(fixture.appears(app.staticTexts["N4 power-cycled"]))
+    }
+
+    @Test func `satellite's row is one element with its signal and its use`() {
+      fixture.launch("device-sky")
+      defer { fixture.app.terminate() }
+
+      #expect(fixture.appears(fixture.element("GPS 12, 38 dB-Hz, used")))
+      #expect(fixture.element("Galileo 7, 29 dB-Hz").exists)
+      #expect(fixture.element("GLONASS 3, not tracked").exists)
     }
 
     /// The real core over its simulated device. Every question is answered "no".
@@ -170,9 +204,10 @@ extension AppUITests {
       #expect(fixture.appears(app.buttons["DISCONNECT"]))
     }
 
-    /// The real core over its simulated device.
+    /// The real core over its simulated device. In large text, or an iPhone's form scrolls too little
+    /// to hide a notice that scrolls with it.
     @Test func `settings sheet says what APPLY did when its form is scrolled down`() throws {
-      fixture.launchOverScratchStore()
+      fixture.launchOverScratchStore(at: .large)
       defer { fixture.app.terminate() }
       let app = fixture.app
       let gear = app.buttons["device settings"]
@@ -202,7 +237,8 @@ extension AppUITests {
     }
 
     /// The real core over its simulated device. The tab comes back in front with the device already
-    /// connected, which is when iPadOS works out how far its floating bar reaches.
+    /// connected, which is when iPadOS works out how far its floating bar reaches. An iPad proves
+    /// it: an iPhone's bar stands at the bottom, and CI runs an iPhone alone.
     @Test func `prompt is clear of the tab bar when a connected device goes`() {
       fixture.launchOverScratchStore()
       defer { fixture.app.terminate() }
@@ -210,38 +246,41 @@ extension AppUITests {
       let simulate = app.buttons["SIMULATE"]
       let disconnect = app.buttons["DISCONNECT"]
       let prompt = app.staticTexts["no device"].firstMatch
-      // By name and not `fixture.tab`, since an iPad's bar is no `TabBar` element.
-      let tab = app.buttons["Device"].firstMatch
+      let hideSidebar = app.buttons["Hide Sidebar"]
 
       #expect(fixture.appears(simulate))
+      // An iPad in landscape opens the sidebar, which has no bar to stand under.
+      if hideSidebar.exists { hideSidebar.tap() }
       simulate.tap()
       #expect(fixture.appears(disconnect))
-      app.buttons["Scan"].firstMatch.tap()
+      fixture.open(tab: "Scan")
       #expect(fixture.appears(app.buttons["START WIFI"]))
-      tab.tap()
+      fixture.open(tab: "Device")
       #expect(fixture.appears(disconnect))
       disconnect.tap()
 
       #expect(fixture.appears(simulate))
       // Over the bar on an iPhone, and under it on an iPad.
-      let (line, bar) = (prompt.frame, tab.frame)
+      let (line, bar) = (prompt.frame, fixture.tab("Device").frame)
       #expect(line.maxY <= bar.minY || line.minY >= bar.maxY)
     }
 
     @Test func `device tab's buttons scroll with its content at the largest text size`() {
-      fixture.launch("device-problem", atLargestText: true)
+      fixture.launch("device-problem", at: .largest)
       defer { fixture.app.terminate() }
       let app = fixture.app
       let find = app.buttons["FIND DEVICES"]
       let tabBar = app.tabBars.firstMatch
 
       #expect(fixture.appears(app.staticTexts["not connected"]))
-      #expect(find.frame.maxY > tabBar.frame.minY)
+      // An iPad has no bar at the bottom, and room for it all in portrait.
+      let bottom = tabBar.exists ? tabBar.frame.minY : app.windows.firstMatch.frame.maxY
+      if tabBar.exists { #expect(find.frame.maxY > bottom) }
       // Each swipe moves most of a screen, so the button is one or two away.
-      for _ in 0..<4 where find.frame.maxY > tabBar.frame.minY { app.swipeUp() }
+      for _ in 0..<4 where find.frame.maxY > bottom { app.swipeUp() }
 
       #expect(find.isHittable)
-      #expect(find.frame.maxY <= tabBar.frame.minY)
+      #expect(find.frame.maxY <= bottom)
       #expect(find.frame.minY > app.buttons["TRY AGAIN"].frame.maxY)
     }
 
@@ -259,21 +298,21 @@ extension AppUITests {
       #expect(fixture.appears(app.buttons["SIMULATE"]))
       app.buttons["SIMULATE"].tap()
       #expect(fixture.appears(disconnect))
-      fixture.tab("Scan").tap()
+      fixture.open(tab: "Scan")
       #expect(fixture.unlocks(app.buttons["START WIFI"]))
       app.buttons["START WIFI"].tap()
       #expect(fixture.appears(app.buttons["STOP"]))
 
-      fixture.tab("Device").tap()
+      fixture.open(tab: "Device")
       #expect(fixture.appears(disconnect))
       disconnect.tap()
       try #require(fixture.appears(question))
       question.buttons["no"].tap()
       #expect(fixture.leaves(question))
-      fixture.tab("Scan").tap()
+      fixture.open(tab: "Scan")
       #expect(fixture.appears(app.buttons["STOP"]))
 
-      fixture.tab("Device").tap()
+      fixture.open(tab: "Device")
       #expect(fixture.appears(disconnect))
       disconnect.tap()
       #expect(fixture.appears(question.buttons["yes"]))
