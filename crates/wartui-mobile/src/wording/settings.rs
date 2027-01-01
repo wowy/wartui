@@ -237,7 +237,7 @@ fn fault_text(fault: Fault) -> String {
             "the remembered device could not be read: connect to it again".to_owned()
         }
         Setting::GpsRate => {
-            format!("update rate could not be read: back to {} Hz", ubx::DEFAULT_RATE_HZ)
+            format!("gps update rate could not be read: back to {} Hz", ubx::DEFAULT_RATE_HZ)
         }
         Setting::GpsWaitForFix => "wait for gps could not be read: back to on".to_owned(),
         Setting::WdgwarsKey => key(KeyName::Wdgwars),
@@ -372,7 +372,7 @@ mod tests {
                 "remember device could not be read: back to on",
             ),
             (Fault::Reset(Setting::GpsWaitForFix), "wait for gps could not be read: back to on"),
-            (Fault::Reset(Setting::GpsRate), "update rate could not be read: back to 5 Hz"),
+            (Fault::Reset(Setting::GpsRate), "gps update rate could not be read: back to 5 Hz"),
             (Fault::Reset(Setting::DeviceMac), device),
             (Fault::Reset(Setting::DeviceSerial), device),
             (Fault::Reset(Setting::DeviceBluetoothAddress), device),

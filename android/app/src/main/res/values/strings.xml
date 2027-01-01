@@ -275,7 +275,7 @@
     <string name="settings_row_wardrive_esp">wardrive esp</string>
     <string name="settings_row_sd_log">sd debug log</string>
     <string name="settings_row_sd_speed">sd speed</string>
-    <string name="settings_row_gps_rate">update rate</string>
+    <string name="settings_row_gps_rate">gps update rate</string>
     <!-- The phone's own settings, which take effect at once. -->
     <string name="settings_keep_screen_on">keep screen on</string>
     <string name="settings_vibrate">vibrate on link drop</string>

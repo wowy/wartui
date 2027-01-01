@@ -1365,7 +1365,7 @@ fn screen_shows_each_row_and_lock_when_settings_are_up() {
         "< All >",
         "even plan",
         "no fan",
-        "update rate",
+        "gps update rate",
         "< 5 Hz >",
         "  4 a second",
         "< 4 a second >",

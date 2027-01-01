@@ -272,8 +272,8 @@ impl Form {
     }
 
     /// Step `row` by one in `delta`'s direction; 0 steps nothing. The pool, planner and speed rows
-    /// wrap past their ends, and the fan, sparse nodes and update rate rows stop at them. A locked
-    /// row steps nothing.
+    /// wrap past their ends, and the fan, sparse nodes and gps update rate rows stop at them. A
+    /// locked row steps nothing.
     ///
     /// | Row | Step |
     /// |---|---|
@@ -286,7 +286,7 @@ impl Form {
     /// | speed | one place in [`SdSpeed::ALL`] |
     /// | remember | flips |
     /// | wait for fix | flips |
-    /// | update rate | 1 Hz, stopping at either end of [`ubx::RATE_HZ`] |
+    /// | gps update rate | 1 Hz, stopping at either end of [`ubx::RATE_HZ`] |
     pub fn step(&mut self, row: Row, delta: i8) {
         match row {
             Row::Pool => self.pool = self.pool.map(|pool| step_pool(pool, delta)),
@@ -442,7 +442,7 @@ impl Form {
         self.wait_for_fix
     }
 
-    /// The update rate row, in hertz.
+    /// The gps update rate row, in hertz.
     #[must_use]
     pub fn gps_rate(&self) -> u8 {
         self.gps_rate

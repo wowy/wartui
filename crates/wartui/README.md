@@ -477,7 +477,7 @@ wigle-token = ""
 | `[device] serial`      | —       | The USB serial number of the DATA port that device answered on                 |
 | `[device] bluetooth-address` | — | Its Bluetooth address, or on macOS the identifier CoreBluetooth gives it         |
 | `[device] link`        | `usb`   | `usb` or `bluetooth`: how commands reach the device; see "The Bluetooth link"  |
-| `[gps] rate-hz`        | `5`     | Fixes a second from the receiver read, the device's or a USB one, 1–5; settings' `update rate` |
+| `[gps] rate-hz`        | `5`     | Fixes a second from the receiver read, the device's or a USB one, 1–5; settings' `gps update rate` |
 | `[gps] wait-for-fix`   | on      | Whether `run` holds the scan until a receiver holds a fix; see "Positions"     |
 | `[pager] screen`       | `normal` | `normal`, `awake-dimmed` or `awake-full`: the Pager's screen while `wartui-pager` runs; see [its manual](../wartui-pager/README.md#the-screen) |
 | `[pager] device`       | on      | Off for the Pager's captures with no device, its Home's Link on None. `wartui run` ignores it; see [its manual](../wartui-pager/README.md#with-no-device) |
@@ -1403,7 +1403,7 @@ key help for a few seconds; see "Power-cycling a node".
 | Key                 | What it does                                                                                                                                   |
 |---------------------|------------------------------------------------------------------------------------------------------------------------------------------------|
 | `↑` `↓` / `k` `j`   | Move between rows                                                                                                                              |
-| `←` `→` / `h` `l`   | Change the selected row; the channels, scan plan and sd speed wrap, the fan, sparse nodes and update rate stop at their ends                   |
+| `←` `→` / `h` `l`   | Change the selected row; the channels, scan plan and sd speed wrap, the fan, sparse nodes and gps update rate stop at their ends               |
 | Type / paste        | On `wdgwars`, `wigle name` or `wigle token`: enter it (`Backspace`, `ctrl-u` clears)                                                           |
 | `Enter` / `→` / `l` | On the `excluded ssids` row: open its page                                                                                                     |
 | `Enter`             | On the `format` row: ask to format the SD card, then `y` erases and formats it                                                                 |
@@ -1428,8 +1428,8 @@ The rows are `channels` (`all → eu → us`; see "Setting the channels"), the `
 for), the `fan` (0 to 100 %, by 5; see "The lid fan"),
 `wardrive esp` (`off`, `on`; lets a phone link to the device as a WardriveESP board with no pairing;
 see "The Bluetooth link"), `remember device` (`off`, `on`), `excluded ssids`, under `gps` the
-`wait for gps` row (`off`, `on`; from the next launch, see "Positions") and the `update rate` row (1
-to 5 Hz; the receiver's fixes a second, the device's or a USB one, at once), the API keys:
+`wait for gps` row (`off`, `on`; from the next launch, see "Positions") and the `gps update rate`
+row (1 to 5 Hz; the receiver's fixes a second, the device's or a USB one, at once), the API keys:
 `wdgwars`, `wigle name` and `wigle token`, and under `sd card` the `debug log` row (`off`, `on`; whether the device logs to its
 microSD card) and the `speed` row (`8 MHz`, `20 MHz`; the card's bus clock), then the `format` row,
 which formats the card (see "The SD card"). `scan plan` and `sparse nodes` read `no device` while
@@ -1445,8 +1445,8 @@ text. `wdgwars`, `wigle name` and `wigle token` show their last three characters
 bullets before them, and from ten characters their first one to three. `Enter` sends the rows to the engine and writes every row shown
 but `channels`, `scan plan`, `sparse nodes`, `fan`, `wardrive esp`, `debug log` and
 `speed` to `excluded-ssids`, `[device]`, `[gps]` and `[api-keys]`, whatever was there, and settings
-closes. `update rate` goes to the engine and to a USB receiver only when it moved, which sets the
-receiver at once; unmoved, `rate-hz` stays as the file had it. `channels`, `scan plan`,
+closes. `gps update rate` goes to the engine and to a USB receiver only when it moved, which sets
+the receiver at once; unmoved, `rate-hz` stays as the file had it. `channels`, `scan plan`,
 `sparse nodes`, `fan`, `wardrive esp`, `debug log` and `speed` go to the device only when their rows moved, and
 none is written to `wartui.toml`; `scan plan` and `sparse nodes` go together when either moved. The
 device keeps `channels`, `scan plan`, `sparse nodes`, `fan`, `wardrive esp`, `debug log` and
@@ -1611,9 +1611,9 @@ nothing and says how many networks it left out.
   older than `--gps-max-age`, or the device disconnects. After a reconnect it stands down again on
   the first new sentence. A port named with `--gps` is always read, and its fix goes ahead of the
   device's. wartui sets the receiver to `[gps] rate-hz` fixes a second (default 5) on every
-  device status poll, and at once when settings' `update rate` moves. The receiver sends `GSA` and
-  `GSV` only while `g` is open on it, once a second, so its satellites take about a second to show.
-  While `g` is closed, the waiting-for-GPS pop-up says `fix` rather than `3D fix`. `g` reports on a port named with `--gps` when there is one. Otherwise it
+  device status poll, and at once when settings' `gps update rate` moves. The receiver sends `GSA`
+  and `GSV` only while `g` is open on it, once a second, so its satellites take about a second to
+  show. While `g` is closed, the waiting-for-GPS pop-up says `fix` rather than `3D fix`. `g` reports on a port named with `--gps` when there is one. Otherwise it
   reports on the device's receiver while it is sending sentences, or when a device is connected and
   no host receiver is read or found, and shows `device` as its port.
   `wartui sniff --verbose` prints the receiver's raw stream.
@@ -1653,8 +1653,8 @@ nothing and says how many networks it left out.
   count, and an accuracy estimated from HDOP reach the export. `GSA` and `GSV` are read for `g` only.
 - **`run` sets a USB receiver to `[gps] rate-hz` too.** Once the search has settled on a port, or
   `--gps` names one, `run` writes the rate once the receiver speaks on each open of the port, and
-  whenever settings' `update rate` moves. A write that fails is tried again each second while the
-  port stays open. It turns the receiver's `GSA` and `GSV` on, once a second, only while `g` is
+  whenever settings' `gps update rate` moves. A write that fails is tried again each second while
+  the port stays open. It turns the receiver's `GSA` and `GSV` on, once a second, only while `g` is
   open, and `GLL` and `VTG` off. A u-blox (6, 7, M8, M9 or M10), a MediaTek or an Airoha receiver,
   such as Quectel's LC29H, takes it; any other keeps its own rate. The receiver keeps none of it
   through a power cycle, so `run` writes it again each time the port opens. A slow line holds the
