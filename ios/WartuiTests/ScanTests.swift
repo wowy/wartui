@@ -175,7 +175,6 @@ struct ScanActionTests {
   }
 }
 
-// A Release build has no fake core.
 @MainActor
 struct ScanPromptTests {
   private let headline = TextLine(text: "scan wifi", tone: .ok)
@@ -204,6 +203,7 @@ struct ScanPromptTests {
   }
 }
 
+// A Release build has no fake core.
 #if DEBUG
   @MainActor
   struct CaptureIntentTests {

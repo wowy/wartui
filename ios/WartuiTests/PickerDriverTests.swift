@@ -244,11 +244,30 @@ final class PickerDriverTests {
     }
   }
 
+  @Test func `picker driver keeps a pick open when the one it gave up on fails late`() async {
+    session.hangShowing()
+    session.send(.activated)
+    driver.pick(request: 1, again: nil)
+    await clock.sleepBegan()
+    clock.advance(by: .seconds(5))
+    #expect(await radio.nextAnswer()?.request == 1)
+    session.stopHanging()
+    driver.pick(request: 2, again: nil)
+    await clock.sleepBegan()
+
+    let late = await driver.picking?.opening
+    session.failHung(with: .unknown)
+    await late?.value
+    for _ in 0..<50 { await driver.settle() }
+
+    #expect(radio.answers(to: 2).isEmpty)
+  }
+
   @Test func `picker driver gives the operator all the time they want in the open picker`() async {
     session.send(.activated)
 
     driver.pick(request: 1, again: nil)
-    #expect(await session.nextCall() == .showed(pairingId: pairingUuid()))
+    await clock.sleepBegan()
     while clock.sleeping > 0 { await driver.settle() }
     clock.advance(by: .seconds(600))
     await driver.settle()

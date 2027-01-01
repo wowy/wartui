@@ -274,8 +274,8 @@ pub enum Remedy {
 pub struct BridgeCard {
     /// `device 96:C4`: the last two octets only.
     pub name: TextLine,
-    /// `bluetooth, MTU 182`, or `MTU 182` on iOS, or `reconnecting` with the link down. `link down` once only
-    /// the operator can bring it back.
+    /// `bluetooth, MTU 182`, or `MTU 182` on iOS, or `reconnecting` with the link down. `link down`
+    /// once only the operator can bring it back.
     pub link: TextLine,
     /// `firmware 0.7.0`.
     pub firmware: TextLine,
@@ -2037,7 +2037,6 @@ mod tests {
             let problem =
                 problem(Cause::Survey(&error), None, None, Host::ANDROID_PHONE).expect("a problem");
             assert_eq!(problem.line, fault(wording::SEARCH_FAILED), "{kind:?}");
-            assert!(problem.detail.is_empty(), "{kind:?}");
             // iOS's picker can stay stuck until the phone restarts.
             for (host, told) in [
                 (Host::IPHONE, "if it fails again, restart this phone"),

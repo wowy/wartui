@@ -20,6 +20,7 @@ nonisolated final class FakeAccessorySession: AccessorySession {
     var accessories: [Accessory] = []
     var showFailure: ASError?
     var showHangs = false
+    var hung: AsyncThrowingStream<Void, any Error>.Continuation?
     var removeFailure: ASError?
     var calls: [Call] = []
     var deliver: (@Sendable (AccessoryEvent) -> Void)?
@@ -43,9 +44,19 @@ nonisolated final class FakeAccessorySession: AccessorySession {
     state.withLock { $0.showFailure = ASError(code) }
   }
 
-  /// Has showing the picker give no answer, until the task that asks is canceled.
+  /// Has showing the picker give no answer, until `failHung`, or its task is canceled.
   func hangShowing() {
     state.withLock { $0.showHangs = true }
+  }
+
+  /// Has the next show of the picker answer, and leaves the last one hanging.
+  func stopHanging() {
+    state.withLock { $0.showHangs = false }
+  }
+
+  /// Ends the last hung show of the picker with a failure.
+  func failHung(with code: ASError.Code) {
+    state.withLock { $0.hung }?.finish(throwing: ASError(code))
   }
 
   func failRemoving(with code: ASError.Code) {
@@ -71,7 +82,9 @@ nonisolated final class FakeAccessorySession: AccessorySession {
   func showPicker(pairingId: UInt16) async throws {
     record(.showed(pairingId: pairingId))
     if state.withLock({ $0.showHangs }) {
-      for await _ in AsyncStream.makeStream(of: Void.self).stream {}
+      let hang = AsyncThrowingStream.makeStream(of: Void.self, throwing: (any Error).self)
+      state.withLock { $0.hung = hang.continuation }
+      for try await _ in hang.stream {}
     }
     if let failure = state.withLock({ $0.showFailure }) { throw failure }
   }

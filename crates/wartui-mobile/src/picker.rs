@@ -10,8 +10,9 @@
 //! up, and the picker leaves such a device out for as long as its entry stands, though the device
 //! itself forgot the phone. So a pick is told which device to offer again, and drops the entry first.
 //!
-//! **A pick has no time limit and no scan start of ours**: the operator is in it, and the OS runs
-//! its own search.
+//! **A pick has no time limit here and no scan start of ours**: the operator is in it, and the OS
+//! runs its own search. An adapter may limit how long the OS takes to open the picker, and answer a
+//! failure.
 
 use std::fmt;
 

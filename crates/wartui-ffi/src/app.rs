@@ -760,8 +760,8 @@ pub enum Remedy {
 pub struct BridgeCard {
     /// `device 96:C4`: the last two octets only.
     pub name: TextLine,
-    /// `bluetooth, MTU 182`, or `MTU 182` on iOS, or `reconnecting` with the link down. `link down` once only
-    /// the operator can bring it back.
+    /// `bluetooth, MTU 182`, or `MTU 182` on iOS, or `reconnecting` with the link down. `link down`
+    /// once only the operator can bring it back.
     pub link: TextLine,
     /// `firmware 0.7.0`.
     pub firmware: TextLine,

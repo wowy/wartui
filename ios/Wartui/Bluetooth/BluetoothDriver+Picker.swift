@@ -12,8 +12,9 @@ nonisolated struct Picking {
   var offered: [(item: PickerItem, octets: Data)] = []
   /// The device set up, which the answer names once the picker is gone.
   var added: Heard?
-  /// Removes a device and shows the picker. It ends with the picker up or the answer given, and
-  /// nothing cancels it: the binding has no call that ends a pick.
+  /// Removes a device and shows the picker. It ends with the picker up or the answer given, or stays
+  /// in the call when iOS never shows the picker, after the answer. Nothing cancels it: the binding
+  /// has no call that ends a pick.
   var opening: Task<Void, Never>?
 }
 
