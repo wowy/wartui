@@ -18,6 +18,8 @@
   struct FixtureScreen: View {
     let fixture: Fixture
 
+    @Environment(\.hostForm) private var form
+
     var body: some View {
       switch fixture {
       case .colors: ColorsGallery()
@@ -50,7 +52,7 @@
           device: DeviceOpening(hasSettingsOpen: true))
       case .deviceSettingsForget:
         ShellFixture(
-          tab: .device, model: SampleModel.settingsChanged,
+          tab: .device, model: SampleModel.settingsChanged(on: form),
           device: DeviceOpening(hasSettingsOpen: true, isForgetAsked: true))
       case .scanIdle: ShellFixture(tab: .scan, model: SampleModel.idle)
       case .scanWaiting: ShellFixture(tab: .scan, model: SampleModel.waiting)

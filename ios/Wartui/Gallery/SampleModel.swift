@@ -125,13 +125,7 @@
       model.device.bridge?.firmware = text("firmware 3.1.8")
       model.device.bridge?.bonds = text("2 of 4 pairings used")
       model.device.bridge?.pairingOffered = false
-      model.device.bridge?.forgetConfirm = [
-        "forget every pairing?",
-        "the device will disconnect this iPhone. to reconnect, tap TRY AGAIN and pick the device "
-          + "again.",
-        "you must also pair every other phone and computer again. on all but an iPhone or iPad, "
-          + "first forget the device in Bluetooth settings.",
-      ].map(text)
+      model.device.bridge?.forgetConfirm = forgetConfirm(on: .phone)
       model.device.nodes.removeLast()
       model.device.nodes[3].status = warning("stale")
       model.device.nodes[3].tail = "57:84"
@@ -148,6 +142,11 @@
         model.settings.rows[index].value = text("60%")
       }
       model.settings.dirty = true
+    }
+
+    /// The same change, with what FORGET ALL PAIRINGS asks worded for `form`.
+    static func settingsChanged(on form: HostForm) -> AppModel {
+      settingsChanged.with { $0.device.bridge?.forgetConfirm = forgetConfirm(on: form) }
     }
 
     /// The same device while its satellites are on screen.
@@ -258,6 +257,22 @@
       RowCard(
         row: row, group: group, kind: kind, value: text(value), lock: nil, canStepDown: canStepDown,
         canStepUp: canStepUp, note: note)
+    }
+
+    /// What FORGET ALL PAIRINGS asks. The core names the host it runs on.
+    private static func forgetConfirm(on form: HostForm) -> [TextLine] {
+      let host =
+        switch form {
+        case .phone: "iPhone"
+        case .tablet: "iPad"
+        }
+      return [
+        "forget every pairing?",
+        "the device will disconnect this \(host). to reconnect, tap TRY AGAIN and pick the device "
+          + "again.",
+        "you must also pair every other phone and computer again. on all but an iPhone or iPad, "
+          + "first forget the device in Bluetooth settings.",
+      ].map(text)
     }
 
     private static func text(_ text: String) -> TextLine { TextLine(text: text, tone: .text) }
