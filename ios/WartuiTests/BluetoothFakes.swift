@@ -19,6 +19,7 @@ nonisolated final class FakeAccessorySession: AccessorySession {
   private struct State {
     var accessories: [Accessory] = []
     var showFailure: ASError?
+    var showHangs = false
     var removeFailure: ASError?
     var calls: [Call] = []
     var deliver: (@Sendable (AccessoryEvent) -> Void)?
@@ -40,6 +41,11 @@ nonisolated final class FakeAccessorySession: AccessorySession {
 
   func failShowing(with code: ASError.Code) {
     state.withLock { $0.showFailure = ASError(code) }
+  }
+
+  /// Has showing the picker give no answer, until the task that asks is canceled.
+  func hangShowing() {
+    state.withLock { $0.showHangs = true }
   }
 
   func failRemoving(with code: ASError.Code) {
@@ -64,6 +70,9 @@ nonisolated final class FakeAccessorySession: AccessorySession {
 
   func showPicker(pairingId: UInt16) async throws {
     record(.showed(pairingId: pairingId))
+    if state.withLock({ $0.showHangs }) {
+      for await _ in AsyncStream.makeStream(of: Void.self).stream {}
+    }
     if let failure = state.withLock({ $0.showFailure }) { throw failure }
   }
 

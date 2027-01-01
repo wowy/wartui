@@ -115,6 +115,12 @@ A relaunch with the window closed connected with no new pairing.
 - **Showing the picker right after a removal failed once** with `ASErrorDomain` 550, while iOS's
   question still held the scene inactive. The app waits until its scene is active.
 
+- **The picker can stop opening until the phone restarts.** Once, on an iPhone 17 with iOS 27.3, a
+  `showPicker` right after a removal never returned and threw nothing. The next one, from a fresh
+  install of the app with its scene active, did not return in over a minute either. Going to the Home
+  Screen and back did not help. After a restart the same steps worked, and `showPicker` returned in
+  0.1 s. The cause is not known. The app gives up after 5 s.
+
 ## What a scan returns
 
 With no permission asked, `scanForPeripherals` returned the one device set up in the picker, with its

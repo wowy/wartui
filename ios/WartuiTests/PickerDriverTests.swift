@@ -15,6 +15,7 @@ final class PickerDriverTests {
   private let scenes = FakeScenes()
   private let radio = RecordingRadio()
   private let log = RecordingLog()
+  private let clock = TestClock()
   private let suite = "test.\(UUID().uuidString)"
   private let ids: AccessoryIds
   private let driver: BluetoothDriver
@@ -24,7 +25,7 @@ final class PickerDriverTests {
 
   init() {
     ids = AccessoryIds(suite: suite)
-    driver = BluetoothDriver(session: session, ids: ids, scenes: scenes, log: log)
+    driver = BluetoothDriver(session: session, ids: ids, scenes: scenes, log: log, clock: clock)
     driver.attach(radio)
   }
 
@@ -214,6 +215,45 @@ final class PickerDriverTests {
     driver.pick(request: 1, again: nil)
 
     #expect(await radio.nextAnswer() == .init(request: 1, outcome: .picked(device: nil)))
+  }
+
+  @Test func `picker driver answers a failure when iOS never shows the picker`() async {
+    session.hangShowing()
+    session.send(.activated)
+
+    driver.pick(request: 1, again: nil)
+    await clock.sleepBegan()
+    clock.advance(by: .milliseconds(4_999))
+    await driver.settle()
+    #expect(radio.answers.isEmpty)
+    clock.advance(by: .milliseconds(1))
+
+    let error = RadioError(kind: .other, text: "showing the picker failed: iOS gave no answer")
+    #expect(await radio.nextAnswer() == .init(request: 1, outcome: .failed(error: error)))
+  }
+
+  @Test func `picker driver takes the next pick when iOS never showed the last one`() async {
+    session.hangShowing()
+    session.send(.activated)
+
+    for request in UInt64(1)...2 {
+      driver.pick(request: request, again: nil)
+      await clock.sleepBegan()
+      clock.advance(by: .seconds(5))
+      #expect(await radio.nextAnswer()?.request == request)
+    }
+  }
+
+  @Test func `picker driver gives the operator all the time they want in the open picker`() async {
+    session.send(.activated)
+
+    driver.pick(request: 1, again: nil)
+    #expect(await session.nextCall() == .showed(pairingId: pairingUuid()))
+    while clock.sleeping > 0 { await driver.settle() }
+    clock.advance(by: .seconds(600))
+    await driver.settle()
+
+    #expect(radio.answers.isEmpty)
   }
 
   // MARK: Picking a device again

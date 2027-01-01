@@ -164,6 +164,14 @@ pub const GPS_UNREADABLE: &str = "gps unreadable";
 /// radio's words go to the log.
 pub const SEARCH_FAILED: &str = "the search for devices failed";
 
+/// What to do about [`SEARCH_FAILED`] on iOS. Its picker can stop opening for good, and only a
+/// restart of the phone brings it back (`docs/ios-bluetooth-findings.md`).
+#[must_use]
+pub fn search_failed_detail(host: Host) -> Option<String> {
+    (host.platform == HostPlatform::Ios)
+        .then(|| format!("if it fails again, restart this {}", host.noun()))
+}
+
 /// The detail of the USB box for a device that is not a wartui device's DATA port.
 pub const NOT_DATA_PORT: &str = "this is not a wartui device's DATA port";
 

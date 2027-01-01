@@ -927,7 +927,10 @@ pub(crate) fn problem(
             | RadioErrorKind::NoBond
             | RadioErrorKind::PairingFailed
             | RadioErrorKind::PairingNotAccepted
-            | RadioErrorKind::Other => (fault(wording::SEARCH_FAILED), vec![], Remedy::Retry),
+            | RadioErrorKind::Other => {
+                let detail = wording::search_failed_detail(host).map(hint);
+                (fault(wording::SEARCH_FAILED), detail.into_iter().collect(), Remedy::Retry)
+            }
         },
         Cause::NoneHeard => none_advertising(),
         Cause::Silent => silent(over),
@@ -2034,6 +2037,16 @@ mod tests {
             let problem =
                 problem(Cause::Survey(&error), None, None, Host::ANDROID_PHONE).expect("a problem");
             assert_eq!(problem.line, fault(wording::SEARCH_FAILED), "{kind:?}");
+            assert!(problem.detail.is_empty(), "{kind:?}");
+            // iOS's picker can stay stuck until the phone restarts.
+            for (host, told) in [
+                (Host::IPHONE, "if it fails again, restart this phone"),
+                (Host::IPAD, "if it fails again, restart this iPad"),
+            ] {
+                let on_ios = super::problem(Cause::Survey(&error), None, None, host);
+                let detail = on_ios.expect("a problem").detail;
+                assert_eq!(texts(&detail), [told], "{kind:?}");
+            }
             assert_eq!(problem.detail, [], "{kind:?}");
             assert_eq!(problem.remedy, Remedy::Retry, "{kind:?}");
         }

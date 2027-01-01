@@ -21,13 +21,17 @@ extension BluetoothDriver: PickerDriver {
   nonisolated func pick(request: UInt64, again: String?) {
     start(request) { driver in
       driver.picking = Picking(request: request)
-      driver.picking?.opening = Task { await driver.openPicker(again: again) }
+      driver.picking?.opening = Task { await driver.openPicker(for: request, again: again) }
     }
   }
 
+  /// How long iOS has to show the picker. It takes about 0.1 s. It can also give no answer at all,
+  /// at every try until the phone restarts (`docs/ios-bluetooth-findings.md`).
+  static let showWithin = Duration.seconds(5)
+
   /// Shows the picker, first removing the device whose key is `again`, which the picker leaves out
   /// while it is set up.
-  private func openPicker(again: String?) async {
+  private func openPicker(for request: UInt64, again: String?) async {
     if let accessory = accessory(for: again) {
       do {
         try await session.remove(accessory.identifier)
@@ -44,15 +48,27 @@ extension BluetoothDriver: PickerDriver {
       await scenes.waitUntilActive()
     }
 
+    let limit = Task { await giveUpShowing(request) }
+    defer { limit.cancel() }
     do {
       try await session.showPicker(pairingId: pairingUuid())
     } catch {
+      // The pick may have been given up, and another begun.
+      guard picking?.request == request else { return }
       // No dismissal follows a picker that was not shown.
       switch (error as? ASError)?.code {
       case .userCancelled: finishPicking(.picked(device: nil))
       default: finishPicking(.failed(error: .failure(.other, step: "showing the picker", error)))
       }
     }
+  }
+
+  /// Answers `request` with a failure once the picker has been too long in coming.
+  private func giveUpShowing(_ request: UInt64) async {
+    try? await clock.sleep(for: Self.showWithin)
+    guard !Task.isCancelled, picking?.request == request else { return }
+    let error = RadioError(kind: .other, text: "showing the picker failed: iOS gave no answer")
+    finishPicking(.failed(error: error))
   }
 
   private func accessory(for key: String?) -> Accessory? {
