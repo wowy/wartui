@@ -98,10 +98,10 @@ pub struct AppConfig {
     /// The app's build, recorded as each capture's provenance.
     pub build: HostBuild,
     /// Whether the app runs on a phone or a tablet. The model's lines name it: "this phone", "this
-    /// iPad".
+    /// iPhone", "this iPad".
     pub form: HostForm,
-    /// The platform the app runs on, for the name of a tablet and for a line that describes what
-    /// one platform does.
+    /// The platform the app runs on, for what the model's lines call the phone or tablet and for a
+    /// line that describes what one platform does.
     pub platform: HostPlatform,
 }
 

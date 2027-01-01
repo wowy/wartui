@@ -1480,7 +1480,7 @@ mod tests {
                 (Cause::ForgotAll, dropped, all),
             ]
         };
-        for (host, noun) in [(Host::IPHONE, "phone"), (Host::IPAD, "iPad")] {
+        for (host, noun) in [(Host::IPHONE, "iPhone"), (Host::IPAD, "iPad")] {
             for (cause, line, detail) in cases(noun) {
                 assert!(cause.is_unpaired(), "{cause:?}");
                 let bridge = Some("96:C4".to_owned());
@@ -2039,7 +2039,7 @@ mod tests {
             assert_eq!(problem.line, fault(wording::SEARCH_FAILED), "{kind:?}");
             // iOS's picker can stay stuck until the phone restarts.
             for (host, told) in [
-                (Host::IPHONE, "if it fails again, restart this phone"),
+                (Host::IPHONE, "if it fails again, restart this iPhone"),
                 (Host::IPAD, "if it fails again, restart this iPad"),
             ] {
                 let on_ios = super::problem(Cause::Survey(&error), None, None, host);

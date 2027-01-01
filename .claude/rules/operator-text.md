@@ -38,9 +38,9 @@ an operator reads: "the device", the ports' labels, no chip names.
   OS's account; `the device refused this phone` is the device's own answer. A line states a cause
   only when the code knows it.
 - **A phone app's line that names the thing the app runs on takes its noun from the host, and never
-  writes "phone".** An iPad runs the same core: `the device refused this iPad`. "Another phone or
-  computer" is other people's hardware, and stays. → `crates/wartui-mobile/src/host.rs`,
-  `Host::noun`
+  writes "phone".** The noun is `phone` or `tablet` on Android, and `iPhone` or `iPad` on iOS: `the
+  device refused this iPhone`. "Another phone or computer" is other people's hardware, and stays.
+  → `crates/wartui-mobile/src/host.rs`, `Host::noun`
 - **The error's text goes to the log, at `warn`, once, where the failure is reported.** `warn`
   because a log's default filter is `info`. Once, because a transport retries
   every few seconds: a failure that repeats with the same line and the same words is not logged

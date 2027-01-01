@@ -2417,7 +2417,7 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "this phone's link will end. to reconnect, tap TRY AGAIN and pick the device \
+                "this iPhone's link will end. to reconnect, tap TRY AGAIN and pick the device \
                  again.",
                 "every other phone and computer must pair again too. all but an iPhone or iPad \
                  must first forget the device in Bluetooth settings.",
@@ -2429,35 +2429,37 @@ mod tests {
     }
 
     #[test]
-    fn wording_names_no_phone_of_its_own_when_host_is_an_ipad() {
+    fn wording_names_no_phone_of_its_own_when_host_is_an_iphone_or_ipad() {
         use wartui_app::territory::FetchError;
         use wartui_app::upload::SiteError;
 
         const LOSSES: [FeedLoss; 4] =
             [FeedLoss::Denied, FeedLoss::Approximate, FeedLoss::Disabled, FeedLoss::Unavailable];
-        let mut texts: Vec<String> =
-            every_fault().iter().map(|shown| fault(shown, Host::IPAD)).collect();
-        texts.extend(every_note().iter().map(note));
-        for over in [LinkOver::Bluetooth, LinkOver::Usb, LinkOver::Simulated] {
-            texts.extend(forget_follows(over, Host::IPAD));
-        }
-        let ipad_all = forgot_all_detail(Host::IPAD);
-        let forgotten = forgotten_all(Host::IPAD);
-        texts.extend([OPEN_UNTIL_BONDED, ipad_all, forgotten].map(str::to_owned));
-        texts.push(settings::WARDRIVE_ESP_OPEN.to_owned());
-        texts.extend(LOSSES.map(|loss| feed_loss(loss, Host::IPAD)));
-        texts.extend(LOSSES.map(|loss| map::keep_locating(Some(loss), Host::IPAD)));
-        let unreached = FetchError::Site(SiteError::Unreached {
-            url: "http://127.0.0.1:9/api/member-territories".to_owned(),
-            error: POISON.to_owned(),
-        });
-        texts.push(map::territory_failed(&unreached, Host::IPAD));
-        texts.push(map::streets_size_later(Host::IPAD));
-        texts.push(map::streets_unfetched(Host::IPAD));
-        texts.push(map::streets_unsaved(Host::IPAD));
-        for text in texts {
-            assert!(!names_own_phone(&text), "{text}");
-            assert_eq!(jargon_in(&text), None, "{text}");
+        for host in [Host::IPHONE, Host::IPAD] {
+            let mut texts: Vec<String> =
+                every_fault().iter().map(|shown| fault(shown, host)).collect();
+            texts.extend(every_note().iter().map(note));
+            for over in [LinkOver::Bluetooth, LinkOver::Usb, LinkOver::Simulated] {
+                texts.extend(forget_follows(over, host));
+            }
+            let all = forgot_all_detail(host);
+            let forgotten = forgotten_all(host);
+            texts.extend([OPEN_UNTIL_BONDED, all, forgotten].map(str::to_owned));
+            texts.push(settings::WARDRIVE_ESP_OPEN.to_owned());
+            texts.extend(LOSSES.map(|loss| feed_loss(loss, host)));
+            texts.extend(LOSSES.map(|loss| map::keep_locating(Some(loss), host)));
+            let unreached = FetchError::Site(SiteError::Unreached {
+                url: "http://127.0.0.1:9/api/member-territories".to_owned(),
+                error: POISON.to_owned(),
+            });
+            texts.push(map::territory_failed(&unreached, host));
+            texts.push(map::streets_size_later(host));
+            texts.push(map::streets_unfetched(host));
+            texts.push(map::streets_unsaved(host));
+            for text in texts {
+                assert!(!names_own_phone(&text), "{text}");
+                assert_eq!(jargon_in(&text), None, "{text}");
+            }
         }
         // The check itself: it tells this phone from another.
         assert!(names_own_phone(&no_bluetooth(Host::ANDROID_PHONE)));

@@ -3,7 +3,7 @@
 //! twice.
 //!
 //! Only a line that names the thing the app runs on takes the noun. "Another phone or computer"
-//! is other people's hardware, and stays as it is on an iPad.
+//! is other people's hardware, and stays as it is on an iPhone and an iPad.
 
 /// The kind of thing the app runs on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,11 +33,12 @@ pub struct Host {
 }
 
 impl Host {
-    /// What a line calls it: `phone`, `iPad` or `tablet`.
+    /// What a line calls it: `phone`, `iPhone`, `iPad` or `tablet`.
     #[must_use]
     pub const fn noun(self) -> &'static str {
         match (self.form, self.platform) {
-            (HostForm::Phone, HostPlatform::Android | HostPlatform::Ios) => "phone",
+            (HostForm::Phone, HostPlatform::Android) => "phone",
+            (HostForm::Phone, HostPlatform::Ios) => "iPhone",
             (HostForm::Tablet, HostPlatform::Ios) => "iPad",
             (HostForm::Tablet, HostPlatform::Android) => "tablet",
         }
@@ -62,10 +63,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn host_noun_names_phone_ipad_or_tablet_when_form_and_platform_say() {
+    fn host_noun_names_phone_iphone_ipad_or_tablet_when_form_and_platform_say() {
         for (form, platform, noun) in [
             (HostForm::Phone, HostPlatform::Android, "phone"),
-            (HostForm::Phone, HostPlatform::Ios, "phone"),
+            (HostForm::Phone, HostPlatform::Ios, "iPhone"),
             (HostForm::Tablet, HostPlatform::Android, "tablet"),
             (HostForm::Tablet, HostPlatform::Ios, "iPad"),
         ] {
