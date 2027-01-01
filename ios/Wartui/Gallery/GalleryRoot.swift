@@ -42,7 +42,9 @@
         ShellFixture(
           tab: .device, model: SampleModel.connectedSky, device: DeviceOpening(isSkyOpen: true))
       case .deviceNode:
-        ShellFixture(tab: .device, model: SampleModel.connected, device: DeviceOpening(node: 3))
+        ShellFixture(
+          tab: .device, model: SampleModel.connected, steps: SampleModel.runsAndReturn,
+          device: DeviceOpening(node: 3))
       case .deviceSettings:
         ShellFixture(
           tab: .device, model: SampleModel.connected, device: DeviceOpening(hasSettingsOpen: true))
@@ -77,11 +79,12 @@
     @State private var store: AppStore
 
     init(
-      tab: AppTab, model: AppModel = SampleModel.noDevice, device: DeviceOpening = DeviceOpening()
+      tab: AppTab, model: AppModel = SampleModel.noDevice, steps: [AppModel] = [],
+      device: DeviceOpening = DeviceOpening()
     ) {
       self.tab = tab
       self.device = device
-      _store = State(initialValue: AppStore(core: FakeAppCore(model)))
+      _store = State(initialValue: AppStore(core: FakeAppCore(model, steps: steps)))
     }
 
     var body: some View {

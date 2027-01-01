@@ -145,6 +145,48 @@ extension AppUITests {
       #expect(fixture.appears(app.staticTexts["N4 power-cycled"]))
     }
 
+    /// Nodes join a run one at a time, so a capture's start and stop each take N4 away for a moment.
+    /// Each Device or Scan intent shows the fixture's next model.
+    @Test func `open node is back once it has joined a new run, and closed once the device went`()
+      throws
+    {
+      fixture.launch("device-node")
+      defer { fixture.app.terminate() }
+      let app = fixture.app
+      let tile = app.buttons["N4, stale"]
+      let start = app.buttons["START WIFI"]
+      let powerCycle = app.buttons["POWER-CYCLE N4"]
+      let yes = app.alerts["Power-cycle N4?"].buttons["yes"]
+      let threeNodes = app.staticTexts["3 ok"]
+
+      // With another tab in front.
+      try #require(fixture.appears(powerCycle))
+      fixture.open(tab: "Scan")
+      try #require(fixture.appears(start))
+      start.tap()
+      start.tap()
+      fixture.open(tab: "Device")
+      try #require(fixture.appears(powerCycle))
+
+      // With the node on screen.
+      powerCycle.tap()
+      try #require(fixture.appears(yes))
+      yes.tap()
+      #expect(fixture.appears(threeNodes))
+      #expect(fixture.leaves(powerCycle))
+      app.buttons["DISCONNECT"].tap()
+      try #require(fixture.appears(powerCycle))
+
+      powerCycle.tap()
+      try #require(fixture.appears(yes))
+      yes.tap()
+      #expect(fixture.appears(app.buttons["FIND DEVICES"]))
+      app.buttons["FIND DEVICES"].tap()
+      #expect(fixture.appears(tile))
+      #expect(!tile.isSelected)
+      #expect(!powerCycle.exists)
+    }
+
     @Test func `satellite's row is one element with its signal and its use`() {
       fixture.launch("device-sky")
       defer { fixture.app.terminate() }

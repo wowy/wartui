@@ -64,11 +64,10 @@ struct DeviceTab: View {
         .screenGround()
       }
     }
-    .onChange(of: device.nodes.map(\.slot)) { keepChoice() }
     .onChange(of: device.bridge == nil) { _, isGone in
-      // The nodes may have gone before it.
-      keepChoice()
-      if isGone { areSettingsOpen = false }
+      guard isGone else { return }
+      choice.slot = nil
+      areSettingsOpen = false
     }
     // Here and not on a column, which a window's width or a node's page can take off the screen.
     .sheet(isPresented: $areSettingsOpen) {
@@ -77,10 +76,6 @@ struct DeviceTab: View {
         isForgetAsked: opening.isForgetAsked, send: sendSettings,
         forgetPairings: { send(.forgetPairings) })
     }
-  }
-
-  private func keepChoice() {
-    choice.keep(among: device.nodes, hasDevice: device.bridge != nil)
   }
 
   private var hasTwoColumns: Bool { sizeClass == .regular }

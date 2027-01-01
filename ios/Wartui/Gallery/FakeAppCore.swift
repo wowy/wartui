@@ -9,6 +9,7 @@
   nonisolated final class FakeAppCore: AppCore {
     private struct State {
       var models: [AppModelNumbered]
+      var steps: [AppModel]
       var hasEnded = false
       var waiter: CheckedContinuation<AppModelNumbered?, Never>?
       var asked: [UInt64] = []
@@ -20,9 +21,10 @@
     private let state: Mutex<State>
     private let refusal: Rejected?
 
-    /// A core on `model`, which refuses every intent with `refusal` when given one.
-    init(_ model: AppModel, refusing refusal: Rejected? = nil) {
-      state = Mutex(State(models: [AppModelNumbered(seq: 1, value: model)]))
+    /// A core on `model`, which refuses every intent with `refusal` when given one. Each Device or
+    /// Scan intent it takes shows the next of `steps`, whatever it asks for.
+    init(_ model: AppModel, steps: [AppModel] = [], refusing refusal: Rejected? = nil) {
+      state = Mutex(State(models: [AppModelNumbered(seq: 1, value: model)], steps: steps))
       self.refusal = refusal
     }
 
@@ -73,7 +75,14 @@
 
     func send(_ intent: WartuiIntent) throws {
       if let refusal { throw refusal }
-      state.withLock { $0.sent.append(intent) }
+      let next: AppModel? = state.withLock { state in
+        state.sent.append(intent)
+        switch intent {
+        case .device, .scan: return state.steps.isEmpty ? nil : state.steps.removeFirst()
+        case .map, .captures, .settings: return nil
+        }
+      }
+      if let next { publish(next) }
     }
   }
 #endif

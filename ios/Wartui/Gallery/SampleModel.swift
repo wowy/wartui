@@ -141,6 +141,15 @@
         sky: [])
     }
 
+    /// The same device as a run begins, when three of its nodes have reported and N4 has not.
+    static let joining = connected.with { model in
+      model.device.nodes.removeLast(model.device.nodes.count - 3)
+      model.device.nodesLine = text("3 ok")
+    }
+
+    /// Two runs that begin and go on, then the device going and coming back.
+    static let runsAndReturn = [joining, connected, joining, connected, noDevice, connected]
+
     /// The same device with a faster fan staged.
     static let settingsChanged = connected.with { model in
       for index in model.settings.rows.indices where model.settings.rows[index].row == .fan {

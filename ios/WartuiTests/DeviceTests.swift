@@ -216,43 +216,12 @@
     private let nodes = SampleModel.connected.device.nodes
     private let n4 = NodeChoice(slot: 3)
 
-    @Test func `node choice holds when its node stays`() {
-      var choice = n4
-      var changed = nodes
-      changed[3].status.text = "alive"
-      changed.remove(at: 0)
+    @Test func `node choice shows nothing until its node has joined a run that others are in`() {
+      let joining = SampleModel.joining.device.nodes
 
-      choice.keep(among: changed, hasDevice: true)
-
-      #expect(choice == n4)
-      #expect(choice.node(among: changed)?.status.text == "alive")
-    }
-
-    @Test func `node choice clears when its node goes, and stays clear when the node is back`() {
-      var choice = n4
-
-      choice.keep(among: nodes.filter { $0.label != "N4" }, hasDevice: true)
-      #expect(choice == NodeChoice())
-
-      choice.keep(among: nodes, hasDevice: true)
-      #expect(choice.node(among: nodes) == nil)
-    }
-
-    @Test func `node choice holds while the device has no nodes, as when a capture starts`() {
-      var choice = n4
-
-      choice.keep(among: [], hasDevice: true)
-
-      #expect(choice == n4)
-      #expect(choice.node(among: nodes)?.label == "N4")
-    }
-
-    @Test func `node choice clears when the device goes`() {
-      var choice = n4
-
-      choice.keep(among: [], hasDevice: false)
-
-      #expect(choice == NodeChoice())
+      #expect(!joining.isEmpty)
+      #expect(n4.node(among: joining) == nil)
+      #expect(n4.node(among: nodes)?.label == "N4")
     }
 
     @Test func `node choice finds its node by the slot and not by the tile`() {

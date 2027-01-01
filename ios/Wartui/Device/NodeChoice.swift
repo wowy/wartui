@@ -1,19 +1,15 @@
 import WartuiCore
 
 /// The node the operator opened, by its `slot`, or none.
+///
+/// It holds while the device is there, whether or not its node is among the core's. A capture's
+/// start and its stop each begin a run with no nodes, and a node joins one as it reports, so a
+/// missing node has not reported yet.
 nonisolated struct NodeChoice: Equatable, Sendable {
   var slot: UInt8?
 
+  /// The node to show, or nil until it has reported.
   func node(among nodes: [NodeCard]) -> NodeCard? {
     nodes.first { $0.slot == slot }
-  }
-
-  /// Lets go of a node that has left `nodes`, so one that comes back does not open by itself.
-  ///
-  /// A capture's start and its stop each begin with the device there and no nodes yet, which is no
-  /// node leaving. With no device, no nodes means they are gone.
-  mutating func keep(among nodes: [NodeCard], hasDevice: Bool) {
-    if nodes.isEmpty && hasDevice { return }
-    if node(among: nodes) == nil { slot = nil }
   }
 }
