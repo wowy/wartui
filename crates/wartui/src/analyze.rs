@@ -72,7 +72,8 @@ fn name_column(names: Vec<String>) -> Vec<String> {
     names.into_iter().map(|name| format!("{name:<width$}")).collect()
 }
 
-/// The peak arrival rates, in the layout of [`details`], or nothing when no sighting was stored.
+/// The peak arrival rates over the device's link, in the layout of [`details`], or nothing when no
+/// sighting of the fleet's was stored, as in a capture with no device.
 fn peaks_text(peak: &PeakSummary, names: &NodeNames) -> String {
     use std::fmt::Write as _;
 
@@ -99,7 +100,7 @@ fn peaks_text(peak: &PeakSummary, names: &NodeNames) -> String {
             let _ = writeln!(text, "  {label:<11}{}", rate(kind));
         }
     }
-    // A capture with no device has sightings and no node.
+    // A sighting whose stored slot this build cannot read has no node to list.
     if !peak.nodes.is_empty() {
         let _ = writeln!(text, "  peak by node");
     }

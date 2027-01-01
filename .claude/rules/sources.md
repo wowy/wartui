@@ -34,9 +34,15 @@ changing the rule.
   → `docs/sources.md` § "A capture with no device"; `crates/wartui-app/src/session.rs` `//!`,
   `missing_source`; `crates/wartui-core/src/engine/mod.rs` `//!`
 - **A source never blocks on the feed.** A full feed drops the sighting and counts it: a blocked
-  push stalls the platform's scanner. A sighting older than the feed's limit when the engine takes
-  it, 5 s unless a bench widened it, is refused and counted, since it is placed where the host is
-  then. The wait in the feed counts. `rx_at` is that moment, never the time it was heard. → `docs/sources.md` § "The feed"
+  push stalls the platform's scanner. A sighting older than 30 s when the engine takes it is
+  refused and counted, whatever source heard it. The wait in the feed counts.
+  → `docs/sources.md` § "The feed"
+- **A host source's sighting is placed where the host was when it was heard, and `rx_at` is that
+  time**, so a row's time and position are of one moment. The position is between the fixes on each
+  side, by the host's clock, never a receiver's satellite time, and never further than the chain's
+  age limit from a fix. One with no fix near is recorded unplaced. So rows are not in `rx_at` order
+  by `id`, and a reader that walks them by `id` allows for a host source's row up to 30 s late.
+  → `crates/wartui-core/src/engine/history.rs` `//!`; `docs/sources.md` § "Through the engine"
 - **A sighting reaches the store only through the engine**, as `Event::Source`. That is what
   orders it against a stop, drops an excluded SSID before it is recorded, places it and
   deduplicates it. A feed that wrote to the store would skip all four.

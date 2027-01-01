@@ -10,6 +10,12 @@
 //! kept across captures would show the last capture's losses on the next. Every handle is one
 //! `Scanner`, so the three radios keep to one life.
 //!
+//! **A result carries when it was heard, and may come seconds after.** Android hands a Wi-Fi scan
+//! over at its end, and a Galaxy Z Flip 8 stamps each result when it was heard, so its first
+//! channels' come 6 to 7 s old. The engine places each where the phone was then, and the feed takes
+//! one up to `wartui_core::source::MAX_AGE` old. A phone that stamps every result at the scan's end
+//! places them where it ended (`docs/sources.md` § "The feed").
+//!
 //! **A result with no feed installed is dropped uncounted.** Between captures nothing records, so
 //! there is no run to charge a loss to.
 //!
@@ -45,14 +51,11 @@
 use std::fmt;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
-use std::time::Duration;
 
 use tokio::sync::watch;
 use wartui_core::cell::{CellId, CellTech, OperatorName};
 use wartui_core::record::{SourceId, SourceKind, SourceRadio};
-use wartui_core::source::{
-    DEFAULT_MAX_AGE, Pushed, Sighting, SightingFeed, SourceInfo, SourceState, channel,
-};
+use wartui_core::source::{Pushed, Sighting, SightingFeed, SourceInfo, SourceState, channel};
 use wartui_proto::bus::Security;
 use wartui_proto::mac;
 
@@ -74,19 +77,6 @@ const NO_RSSI: i32 = 127;
 
 /// The signal strengths a cell's reading may have, in dBm. No technology reports one outside them.
 const CELL_DBM: RangeInclusive<i32> = -200..=0;
-
-/// The oldest a phone Wi-Fi sighting may be when the engine takes it.
-///
-/// The feed's default. Android hands back a whole scan's results at its end, so a long scan's
-/// first channels may arrive older than this: the bench in `docs/android-app-findings.md` decides
-/// whether it widens, and only that bench's figures may widen it.
-pub const PHONE_WIFI_MAX_AGE: Duration = DEFAULT_MAX_AGE;
-
-/// The oldest a phone cell sighting may be when the engine takes it.
-///
-/// The feed's default. Only a bench's figures for how old Android's cell results arrive may widen
-/// it.
-pub const PHONE_CELL_MAX_AGE: Duration = DEFAULT_MAX_AGE;
 
 /// One access point the phone's scanner heard.
 #[derive(Clone, PartialEq, Eq)]
@@ -319,7 +309,7 @@ impl PhoneWifi {
     /// Who the source is, for its `source` row.
     #[must_use]
     pub fn info(&self) -> SourceInfo {
-        self.scanner.info(PHONE_WIFI, SourceRadio::Wifi).with_max_age(PHONE_WIFI_MAX_AGE)
+        self.scanner.info(PHONE_WIFI, SourceRadio::Wifi)
     }
 
     /// A fresh feed for a capture starting, installed in place of any before it, for
@@ -470,7 +460,7 @@ impl PhoneCell {
     /// Who the source is, for its `source` row.
     #[must_use]
     pub fn info(&self) -> SourceInfo {
-        self.scanner.info(PHONE_CELL, SourceRadio::Cellular).with_max_age(PHONE_CELL_MAX_AGE)
+        self.scanner.info(PHONE_CELL, SourceRadio::Cellular)
     }
 
     /// A fresh feed for a capture starting, installed in place of any before it, for
@@ -557,6 +547,8 @@ fn dbm(rssi: i32) -> Option<i16> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     /// A locally administered BSSID.
@@ -687,7 +679,7 @@ mod tests {
     fn phone_bluetooth_names_itself_when_asked_for_its_source_row() {
         let info = bluetooth().info();
         assert_eq!((info.id, info.kind), (SourceId(3), SourceKind::Phone));
-        assert_eq!((info.radio, info.max_age), (SourceRadio::Bluetooth, DEFAULT_MAX_AGE));
+        assert_eq!(info.radio, SourceRadio::Bluetooth);
         assert_eq!((info.name.as_str(), info.capabilities.as_str()), ("Pixel 9", "Bluetooth LE"));
         assert_ne!(PHONE_BLUETOOTH, PHONE_WIFI);
     }
@@ -750,10 +742,10 @@ mod tests {
     }
 
     #[test]
-    fn phone_bluetooth_refuses_sighting_when_older_than_default_limit() {
+    fn phone_bluetooth_refuses_sighting_when_older_than_limit() {
         let bluetooth = bluetooth();
         let feed = bluetooth.install();
-        let old = BluetoothResult { heard_at_ms: NOW_MS - 5_001, ..advertised(b"tag") };
+        let old = BluetoothResult { heard_at_ms: NOW_MS - 30_001, ..advertised(b"tag") };
         assert_eq!(bluetooth.push([old], NOW_MS).stale, 1);
         assert_eq!(feed.drain().refused, 1);
         assert_eq!(bluetooth.install().drain().refused, 0, "the losses start again");
@@ -825,7 +817,7 @@ mod tests {
         let feed = cell.install();
         let info = feed.info();
         assert_eq!((info.id, info.kind), (PHONE_CELL, SourceKind::Phone));
-        assert_eq!((info.radio, info.max_age), (SourceRadio::Cellular, PHONE_CELL_MAX_AGE));
+        assert_eq!(info.radio, SourceRadio::Cellular);
 
         // Android gives a blank name for a neighbor.
         let blank = CellResult { cell_id: 56_790, operator: Some(" ".to_owned()), ..tower() };

@@ -48,7 +48,7 @@ pub enum Event {
     Source {
         /// Which source, one of [`EngineConfig::sources`].
         id: SourceId,
-        /// Its sightings, oldest first.
+        /// Its sightings, in the order they were pushed.
         sightings: Vec<Sighting>,
         /// What its feed has dropped full, since it was made.
         dropped: u64,

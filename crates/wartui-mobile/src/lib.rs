@@ -87,7 +87,6 @@ pub use settings::{
     Temperature, Units,
 };
 pub use source::{
-    BLUETOOTH_NAME_MAX, BluetoothResult, CellResult, PHONE_BLUETOOTH, PHONE_CELL,
-    PHONE_CELL_MAX_AGE, PHONE_WIFI, PHONE_WIFI_MAX_AGE, PhoneBluetooth, PhoneCell, PhoneWifi,
-    Tally, WifiResult,
+    BLUETOOTH_NAME_MAX, BluetoothResult, CellResult, PHONE_BLUETOOTH, PHONE_CELL, PHONE_WIFI,
+    PhoneBluetooth, PhoneCell, PhoneWifi, Tally, WifiResult,
 };

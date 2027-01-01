@@ -54,21 +54,19 @@ with no link (`wartui_app::session::Session::start`), because the operator chose
 - **A sighting carries the time it was heard**, on the host's clock. A platform redelivers cached
   results, so arrival says nothing about when a network was heard. An adapter whose platform
   stamps another clock derives the time from the result's age.
-- **A sighting older than the feed's limit when the engine takes it is refused, and counted.** A
-  sighting is placed where the host is at that moment, so its age is its position error. The limit
-  is 5 s, about 150 m at highway speed. One stamped ahead of the clock is taken as heard then.
-- **The age is measured where the sighting is placed**, against the time the event carries, so
+- **A sighting older than 30 s when the engine takes it is refused, and counted**, whatever source
+  heard it (`source::MAX_AGE`). It is placed where the host was when it was heard
+  ([§ "Through the engine"](#through-the-engine)), from positions the engine keeps that long, so its
+  age is no position error. One stamped ahead of the clock is taken as heard then.
+- **The limit is longer than a scan.** A platform that delivers a whole scan at its end can stamp
+  the first channel seconds before the last, and a limit under the scan's length refuses part of
+  every scan. A Galaxy Z Flip 8's results arrive up to 6.8 s old (`docs/android-app-findings.md`).
+- **The age is measured as the engine takes the sighting**, against the time the event carries, so
   the wait in the feed counts toward it. The feed refuses an old sighting at the push too, which
   only saves the queue: the engine's check is the rule.
-- **A source may widen its feed's limit only on a bench's figures**, as `FixFeed` takes its gap
-  per feed. A platform that delivers a whole scan at its end stamps the first channel seconds
-  before the last, and a limit under the scan's length refuses part of every scan. Each source's
-  issue measures its results' ages before it keeps 5 s. The Pager's Wi-Fi keeps 5 s: its ages
-  measured 0 to 2 s (`docs/pager-findings.md`). The phone's Wi-Fi keeps 5 s: its results arrived at
-  most 0.8 s old, since Android stamps a whole scan's results at its end
-  (`docs/android-app-findings.md`).
-- **The heard time only gates the limit.** It is not stored: a row's `rx_at` is when the engine
-  took it, as a node's is, so a row's time and position are of one moment.
+- **A position is as good as the stamp.** A phone that stamps a whole scan at its end, as the Pixel 8
+  does, has every result placed where the scan ended, off by up to the scan's length, about 3.4 s. A
+  stamp of whole seconds, as the Pager's Wi-Fi and its Bluetooth over USB give, is off by up to one.
 - **The feed names no platform type**, no `rusqlite` and no `async`, so it compiles for a phone
   and tests against an invented clock.
 
@@ -82,7 +80,18 @@ sightings. A sighting never goes from a feed to the store directly.
   the run wants a scan, so nothing is recorded after a stop.
 - **An excluded SSID is never captured, from any source.** The engine drops it before it counts
   or is recorded, as it does a node's. A cell's operator name is not an SSID, and is never matched.
-- **The engine places it**, through the capture's `PositionChain`, as it places a node's.
+- **The engine places it where the host was when it was heard**, for a cell as for a network. A
+  node's sighting reaches the engine as it is heard, and is placed where the host is then.
+  - The engine keeps the live fixes of the last 35 s, about one a second, each by its time on the
+    host's clock: when a receiver's fix arrived, since its own stamp is satellite time, and when a
+    platform's was taken (`crates/wartui-core/src/engine/history.rs`).
+  - With a fix on each side of the heard time, both from one kind of source, the position is on the
+    straight line between them, and its accuracy is the worse of the two.
+  - With a fix on one side alone, or two kinds of source, it is the nearer fix, unmoved.
+  - A fix counts only within the position chain's age limit of the heard time, 5 s. With none, the
+    sighting takes a typed-in position, or is recorded with none. It is never dropped for that.
+- **A drain is taken in the order its sightings were heard.** A platform hands a scan over in no
+  order.
 - **A count by channel takes the frequency.** A 6 GHz sighting never counts toward the 2.4 or
   5 GHz channel that shares its number.
 - **Cells are counted apart.** A cell adds to its own sighting count and its own estimate of
@@ -198,7 +207,12 @@ The fleet's sightings pass through no host deduplication.
   engine's per-channel count and band estimates.
 - **`raw_body` is for a re-parse by wartui's own decoder**, so only a node's record goes there.
   Bytes in another format would be misread as one.
-- **`rx_at` is when the engine took the sighting**, for every source.
+- **`rx_at` is when a host source heard the sighting**, and when the engine took a node's, which is
+  as it was heard. A row's time and position are of one moment. So rows are not in `rx_at` order by
+  `id`: a host source's can be up to 30 s earlier than the rows before it. The export sorts by
+  `rx_at`. A map's trail reads by `id`, and counts a late row's network without drawing to it
+  (`crates/wartui-core/src/trail.rs` `//!`). The peak rates of `wartui analyze` read the fleet's rows
+  alone.
 
 ## What a source says about itself
 
@@ -289,8 +303,8 @@ Two kinds of result are dropped and counted as invalid:
 - **A cell with no signal reading**, or one outside -200 to 0 dBm. Android gives the largest `int`
   for a signal it does not know, which would pass for the strongest.
 
-They are ordinary, so they are counted and never logged. The feed keeps the 5 s age limit: on the
-bench no cell arrived older than 2 s (`docs/android-app-findings.md` § "Phone cell towers").
+They are ordinary, so they are counted and never logged. On the bench no cell arrived older than 2 s
+(`docs/android-app-findings.md` § "Phone cell towers").
 
 ### The Pager's Bluetooth
 

@@ -468,7 +468,7 @@ impl Origin {
 /// One network or advertiser a source reported.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Observation {
-    /// Unix milliseconds when the engine took it.
+    /// Unix milliseconds: when the engine took a node's, and when a host source heard its own.
     pub rx_at_ms: i64,
     /// Who heard it: a node by its slot, or a host source.
     pub origin: Origin,
@@ -494,7 +494,7 @@ pub struct Observation {
     /// The Bluetooth SIG company identifier from a BLE advertiser's manufacturer data. `None` for
     /// Wi-Fi, and for the many advertisers that send none.
     pub mfgr_id: Option<u16>,
-    /// Where the host believed it was when this arrived.
+    /// Where the host believed it was at [`Self::rx_at_ms`].
     pub fix: Fix,
     /// This record's own bytes, without the batch header, which a re-parse does not need. A couple
     /// of dozen bytes a row, and the reason a decoder fix can reach history, not only what arrives
@@ -506,7 +506,7 @@ pub struct Observation {
 /// One cell a host source reported. Its `Debug` names no cell and no operator ([`crate::cell`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CellObservation {
-    /// Unix milliseconds when the engine took it.
+    /// Unix milliseconds when the source heard it.
     pub rx_at_ms: i64,
     /// The host source that heard it. A node has no cellular radio.
     pub source: SourceId,
@@ -519,7 +519,7 @@ pub struct CellObservation {
     pub operator: Option<OperatorName>,
     /// Signal strength in dBm. Each technology measures its own.
     pub dbm: i16,
-    /// Where the host believed it was when this arrived.
+    /// Where the host believed it was at [`Self::rx_at_ms`].
     pub fix: Fix,
 }
 

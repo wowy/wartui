@@ -131,7 +131,7 @@ analyze` and read-only queries). They are counts and ages, never networks.
   first channels arriving past 5 s, does not arise here.
 - **So a result's true heard time is uncertain by the scan's length**, about 3.4 s for a full
   tri-band scan on this phone, and the stamp is that scan's end.
-- **No result arrived older than 0.8 s, so the feed keeps its 5 s limit** (`PHONE_WIFI_MAX_AGE`).
+- **No result arrived older than 0.8 s**, far inside the feed's limit, 5 s at the time.
 - **With the screen off, results arrive about half a second later** (p50 636 ms against 116 ms),
   and still nowhere near the limit.
 
@@ -167,6 +167,33 @@ analyze` and read-only queries). They are counts and ages, never networks.
 - **The phone was on AC power, so Android's deep idle never began.** Deep idle refuses a scan
   (`WifiServiceImpl.startScan`), and an unplugged phone parked with its screen off enters it. This
   bench does not measure how soon.
+
+### A Galaxy Z Flip 8 stamps each result when it hears it
+
+Measured on 2026-12-29 for #945, on a Galaxy Z Flip 8 (SM-F776U1, Android 17) with a bench build of
+`main` at d23cab30. It was a parked phone-only capture of about 2.5 minutes, with the screen on and
+scans not throttled. The feed refused a sighting older than 5 s. The figures cover 22 broadcasts,
+about 6.6 s apart.
+
+| Results | Taken | Refused as stale |
+|---|---|---|
+| 966 | 425 | 541 |
+
+| Age at arrival | |
+|---|---|
+| Newest in a broadcast | about 0.06 s |
+| Oldest in a broadcast, median / max | 6.4 / 6.8 s |
+| p95 at 2.4 GHz, median over the broadcasts | 6.4 s |
+| p95 at 5 GHz | 6.3 s |
+| p95 at 6 GHz | 1.3 s |
+
+- **The ages spread over the whole scan**, 6 to 7 s, so this phone stamps a result when it hears it.
+  It appears to scan 2.4 GHz first and 6 GHz last.
+- **None of its 274 results at 2.4 GHz was stored.** Each was past 5 s when its broadcast arrived.
+- **A Pixel 8 beside it, on the same build, had none of 2,372 refused.**
+- **So the limit is 30 s, and a sighting is placed where the phone was when it heard it**
+  (`docs/sources.md` § "Through the engine"). Placed where the phone is at the scan's end, a result
+  6.8 s old would be about 200 m off at highway speed.
 
 ## Phone Bluetooth scans
 
@@ -257,8 +284,8 @@ The app asks every 2 s. A request answered from Android's cache brings no new st
   refreshed every 2 s, with some gaps of 4 s. Whether it then held them as charging was not read.
 - **The app asks every 2 s all the same.** An answer from the cache takes a few milliseconds, and
   asking often is what brings a new cell in soon after its stamp at the slow rate.
-- **No result arrived older than 2 s**, and none was refused as stale, so the feed keeps its 5 s
-  limit (`PHONE_CELL_MAX_AGE`). The oldest, 1.9 s, came as airplane mode went off.
+- **No result arrived older than 2 s**, and none was refused as stale, against a limit of 5 s at the
+  time. The oldest, 1.9 s, came as airplane mode went off.
 - **Deep idle does not stop it.** The Pixel was in deep idle by the end of the 6 minutes on
   battery with its screen off, and the rate had held throughout.
 

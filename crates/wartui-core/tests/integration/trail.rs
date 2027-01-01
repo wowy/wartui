@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 use wartui_core::position::{Fix, PositionSource};
-use wartui_core::record::{Observation, Origin, Record};
+use wartui_core::record::{Observation, Origin, Record, SourceId};
 use wartui_core::store::{CaptureInfo, Store, StoreConfig, open_readonly};
 use wartui_core::trail::{self, Heat, TrailBuilder, TrailPoint, TrailRules, TrailSegment};
 use wartui_proto::bus::{RecordKind, Security, Slot};
@@ -206,25 +206,71 @@ fn trail_breaks_the_line_when_fixes_are_a_gap_apart() {
 }
 
 #[test]
-fn trail_breaks_the_line_when_the_clock_steps_back_past_the_gap() {
-    // 11 s back, as after an NTP step: a break, not a segment that never cuts by time.
-    let trail = trail_of(vec![wifi(A, 0, 0.0), wifi(A, 1_000, 10.0), wifi(A, -10_000, 20.0)]);
+fn trail_breaks_the_line_when_the_clock_steps_back_further_than_a_late_row() {
+    // 30.001 s back, as after an NTP step: a break, where a late row is at most 30 s back.
+    let trail = trail_of(vec![wifi(A, 0, 0.0), wifi(A, 1_000, 10.0), wifi(A, -29_001, 20.0)]);
     assert_eq!(trail.closed().len(), 1);
     assert_eq!(trail.closed()[0].ended_ms, EPOCH_MS + 1_000);
     let rest = open(&trail);
     assert!(!rest.joins_previous);
-    assert_eq!((rest.started_ms, rest.ended_ms), (EPOCH_MS - 10_000, EPOCH_MS - 10_000));
+    assert_eq!((rest.started_ms, rest.ended_ms), (EPOCH_MS - 29_001, EPOCH_MS - 29_001));
     assert_eq!(rest.points, vec![north(20.0)]);
 }
 
 #[test]
-fn trail_continues_a_segment_when_the_clock_steps_back_a_little() {
-    // 10 s back exactly is no gap, and the segment's end stays at its latest row.
-    let trail = trail_of(vec![wifi(A, 0, 0.0), wifi(A, 8_000, 10.0), wifi(A, -2_000, 20.0)]);
+fn trail_holds_the_line_still_when_the_clock_steps_back_a_little() {
+    // 30 s back exactly reads as a late row, and the line goes on once the clock catches up. A row
+    // at the last one's own time is not behind it.
+    let trail = trail_of(vec![
+        wifi(A, 0, 0.0),
+        wifi(A, 8_000, 10.0),
+        wifi(B, -22_000, 20.0),
+        wifi(A, 8_000, 30.0),
+    ]);
     assert!(trail.closed().is_empty());
     let segment = open(&trail);
-    assert_eq!(segment.points, vec![north(0.0), north(10.0), north(20.0)]);
+    assert_eq!(segment.points, vec![north(0.0), north(10.0), north(30.0)]);
     assert_eq!((segment.started_ms, segment.ended_ms), (EPOCH_MS, EPOCH_MS + 8_000));
+    assert_eq!(segment.heard_aps, 2);
+}
+
+/// A phone's sighting of `bssid`, heard `at_ms` into the capture where [`drive`] was then.
+fn phone_wifi(bssid: Mac, at_ms: i64) -> Record {
+    let Record::Observation(seen) = wifi(bssid, at_ms, at_ms as f64 / 100.0) else {
+        unreachable!()
+    };
+    Record::Observation(Observation { origin: Origin::Host(SourceId(2)), raw_body: None, ..seen })
+}
+
+#[test]
+fn trail_draws_the_nodes_line_when_a_phones_late_rows_come_between() {
+    // Three and a half minutes' drive, with a phone's scan handed over every 7 s: three results,
+    // the first heard 30 s before, further back than any cut or gap.
+    let nodes = drive(200, |_| A);
+    let mut mixed = Vec::new();
+    let mut phones = 0u16;
+    for (row, secs) in nodes.iter().cloned().zip(0i64..) {
+        mixed.push(row);
+        if secs >= 30 && secs % 7 == 0 {
+            for late_ms in [30_000, 6_400, 100] {
+                phones += 1;
+                mixed.push(phone_wifi(ap(phones), secs * 1_000 - late_ms));
+            }
+        }
+    }
+    let (alone, mixed) = (trail_of(nodes), trail_of(mixed));
+
+    let line = |trail: &TrailBuilder| -> Vec<_> {
+        let segments = trail.closed().iter().cloned().chain(trail.open());
+        segments.map(|s| (s.seq, s.points, s.started_ms, s.ended_ms, s.joins_previous)).collect()
+    };
+    assert!(alone.closed().len() > 10);
+    assert_eq!(line(&mixed), line(&alone));
+    // Each of the phone's networks is counted, once.
+    let heard = |trail: &TrailBuilder| -> u32 {
+        trail.closed().iter().chain(&trail.open()).map(|segment| segment.heard_aps).sum()
+    };
+    assert_eq!(heard(&mixed), heard(&alone) + u32::from(phones));
 }
 
 #[test]

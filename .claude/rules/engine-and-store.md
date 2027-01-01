@@ -53,12 +53,13 @@ only for a node's, and keeps `freq_mhz`, the frequency a Wi-Fi sighting was hear
 Each change bumps `store::SCHEMA_VERSION`, and a capture stamped anything else is refused rather
 than migrated.
 
-Positions resolve fresh per record through `PositionChain`, trying its tiers in the order the
-caller builds them, which `wartui_app::position::Sources` decides for every front end: a host GPS
-pinned with `--gps` → the bridge's GPS (its bytes fed in by `runtime::drive`; only the receiver's
-aiding replies reach the engine) →
-a phone's location services (standing down while a tier above holds a fix run) → a host GPS found
-by `discover` (NMEA on its own thread, standing down while the bridge's receiver is sending
+A node's record is placed by the position resolved fresh as it arrives, and a host source's by the
+fixes around when it was heard (`crates/wartui-core/src/engine/history.rs` `//!`). Both come through
+`PositionChain`, trying its tiers in the order the caller builds them, which
+`wartui_app::position::Sources` decides for every front end: a host GPS pinned with `--gps` → the
+bridge's GPS (its bytes fed in by `runtime::drive`; only the receiver's aiding replies reach the
+engine) → a phone's location services (standing down while a tier above holds a fix run) → a host
+GPS found by `discover` (NMEA on its own thread, standing down while the bridge's receiver is sending
 sentences, or on the Pager only while it holds a fix run) → static `--lat`/`--lon` (test only: it
 marks the capture as test data, which is never uploaded) → nothing. `wartui run` has no phone tier.
 A `FixFeed` tier takes typed fixes from a phone's location services and stores `platform`,

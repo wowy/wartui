@@ -60,9 +60,11 @@
 //! the capture's. Analyze infers restarts from `counter`. Live, the engine also reads a heartbeat's
 //! epoch falling back to 0, so the two can disagree after a restart the counter misses.
 //!
-//! Arrival rate is [`peaks`]: the most sightings in any one second and any one minute. Windows
-//! slide rather than fall on clock boundaries, since a burst astride a second is one burst to the
-//! link. They are half-open, `(t - span, t]`, so a steady 1 Hz source reads 1 per second. Time is
+//! Arrival rate is [`peaks`]: the most of the fleet's sightings in any one second and any one
+//! minute. It measures the device's link, which a host source's sightings never cross, and theirs
+//! are stored at the time they were heard, so a late one among the fleet's would read as the clock
+//! stepping back. Windows slide rather than fall on clock boundaries, since a burst astride a
+//! second is one burst to the link. They are half-open, `(t - span, t]`, so a steady 1 Hz source reads 1 per second. Time is
 //! the host's `rx_at`, so a backlog replayed after a reconnect counts as the burst it was on the
 //! link. Rows are walked by `id`, like the heartbeats, and every window restarts where `rx_at`
 //! steps back: sorting would merge two real intervals into one and invent a peak.
@@ -87,7 +89,7 @@ use wartui_proto::link::QueueId;
 use wartui_proto::mac::Mac;
 
 use crate::engine::{advance_since_boot, behind_us, supply_dropped_from};
-use crate::record::HostLink;
+use crate::record::{HostLink, SourceId};
 use crate::store::{ROWS_QUEUE_DROPPED, ROWS_WRITE_FAILED, capture_link, parse_kind};
 
 /// What a capture lost.
@@ -358,8 +360,8 @@ impl NodeLoss {
 /// How fast sightings arrived.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PeakSummary {
-    /// Rows walked: every Wi-Fi and BLE sighting the host stored, including those an export leaves
-    /// out.
+    /// Rows walked: every Wi-Fi and BLE sighting the host stored from the fleet, including those an
+    /// export leaves out.
     pub sightings: u64,
     /// Across every node and kind.
     pub total: Peak,
@@ -455,11 +457,13 @@ fn node_board(conn: &Connection) -> rusqlite::Result<NodeBoard> {
 }
 
 /// The most sightings that came over the link in any one second and any one minute, from every
-/// `observation` row, in total and per slot. This measures the device's link, so it leaves out
-/// cells, which only a receiver on the host hears. The module doc says how the windows are counted.
+/// `observation` row of the fleet's, in total and per slot. This measures the device's link, so it
+/// leaves out what a receiver on the host heard, cells included. The module doc says how the windows
+/// are counted.
 pub fn peaks(conn: &Connection) -> rusqlite::Result<PeakSummary> {
-    let mut stmt = conn.prepare("SELECT rx_at, slot, kind FROM observation ORDER BY id")?;
-    let mut rows = stmt.query([])?;
+    let mut stmt =
+        conn.prepare("SELECT rx_at, slot, kind FROM observation WHERE source = ?1 ORDER BY id")?;
+    let mut rows = stmt.query([SourceId::FLEET.0])?;
     let mut summary = PeakSummary::default();
     let (mut total, mut wifi, mut ble) = (Rate::new(), Rate::new(), Rate::new());
     let mut nodes: BTreeMap<Slot, Rate> = BTreeMap::new();

@@ -11,7 +11,7 @@ use wartui_core::analyze::{
 use wartui_core::position::Fix;
 use wartui_core::record::{
     BatchGap, BridgeSeen, BridgeStatusSeen, Heartbeat, HostLink, HostStatus, NodeSeen, Observation,
-    Origin, Record,
+    Origin, Record, SourceId,
 };
 use wartui_core::store::{CaptureInfo, Store, StoreConfig, open_readonly, open_readwrite};
 use wartui_proto::bus::{NodeBoard, NodeBus, RecordKind, Security, Slot};
@@ -317,6 +317,37 @@ fn analyze_counts_peak_in_total_and_slot_only_when_kind_is_unknown() {
 #[test]
 fn analyze_reports_no_peaks_when_capture_holds_no_sightings() {
     let (_dir, conn) = capture(vec![beat(NODE, 0, 1, 0, 0)]);
+    assert_eq!(peak_figures(&conn), PeakSummary::default());
+}
+
+/// `record` as a source on the host heard it.
+fn from_host(record: Record) -> Record {
+    let Record::Observation(seen) = record else { unreachable!() };
+    Record::Observation(Observation { origin: Origin::Host(SourceId(2)), raw_body: None, ..seen })
+}
+
+#[test]
+fn analyze_reports_the_same_peaks_when_host_rows_are_among_the_fleets() {
+    let fleet = [0, 400, 800, 1_200].map(|at| burst(NODE, RecordKind::Wifi, 60_000 + at, 2));
+    let (_dir, alone) = capture(fleet.iter().flatten().cloned().collect());
+    // A phone's scan, heard over the seconds before, comes after each burst.
+    let (_dir, mixed) = capture(
+        fleet
+            .into_iter()
+            .flat_map(|burst| {
+                let scan = [53_000, 56_000, 59_900];
+                let late = scan.map(|at| from_host(sighting(NODE, RecordKind::Wifi, at)));
+                burst.into_iter().chain(late)
+            })
+            .collect(),
+    );
+
+    let summary = peak_figures(&mixed);
+    assert_eq!(summary, peak_figures(&alone));
+    assert_eq!((summary.sightings, summary.clock_reversals), (8, 0));
+
+    // A capture with no device has no link to measure.
+    let (_dir, conn) = capture(vec![from_host(sighting(NODE, RecordKind::Wifi, 0))]);
     assert_eq!(peak_figures(&conn), PeakSummary::default());
 }
 

@@ -10,9 +10,10 @@
 //! it full drops the sighting and counts it.
 //!
 //! **A sighting carries the time it was heard**, on the host's clock, since a platform redelivers
-//! cached results. That time gates the feed's age limit and nothing else: the engine refuses one
-//! older than the limit when it takes it, so the wait in the feed counts, and stores the moment it
-//! took it. The feed refuses an old one at the push too, which only saves the queue.
+//! cached results, and hands over a scan's results seconds after it heard them. The engine places
+//! and stores a sighting by that time. It refuses one older than [`MAX_AGE`] when it takes it, so
+//! the wait in the feed counts. The feed refuses an old one at the push too, which only saves the
+//! queue.
 //!
 //! **A source says what it is doing** ([`SourceState`]), at each change and at least every
 //! [`REPORT_EVERY`]. The runtime takes one that has said nothing for [`SILENT_AFTER`] as
@@ -43,12 +44,12 @@ use crate::record::{SourceId, SourceKind, SourceRadio};
 /// times a second, so a feed fills only behind a stalled engine.
 pub const FEED_CAPACITY: usize = 1024;
 
-/// The oldest a sighting may be when the engine takes it, unless a bench widened the feed's limit
-/// ([`SourceInfo::with_max_age`]).
+/// The oldest a sighting may be when the engine takes it, whatever source heard it.
 ///
-/// A sighting is placed where the host is when the engine takes it, so its age is its position
-/// error: 5 s is about 150 m at highway speed.
-pub const DEFAULT_MAX_AGE: Duration = Duration::from_secs(5);
+/// A sighting is placed where the host was when it was heard, from the positions the engine keeps
+/// for this long (`engine/history.rs`), so its age is no position error. 30 s covers a phone's
+/// slowest Wi-Fi scan several times over.
+pub const MAX_AGE: Duration = Duration::from_secs(30);
 
 /// The longest an adapter goes without reporting its state ([`SightingFeed::report`]).
 ///
@@ -124,7 +125,7 @@ impl Sighting {
     }
 }
 
-/// Who a source is, for its `source` row and its age limit.
+/// Who a source is, for its `source` row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceInfo {
     /// Its row's key. The fleet is 1, and a front end numbers its sources from 2.
@@ -137,12 +138,10 @@ pub struct SourceInfo {
     pub name: String,
     /// What it reported it can do, as text, such as its bands.
     pub capabilities: String,
-    /// The oldest a sighting may be when the engine takes it ([`DEFAULT_MAX_AGE`]).
-    pub max_age: Duration,
 }
 
 impl SourceInfo {
-    /// A source with the default age limit.
+    /// The source `id`, hearing with `radio`.
     #[must_use]
     pub fn new(
         id: SourceId,
@@ -151,21 +150,7 @@ impl SourceInfo {
         name: impl Into<String>,
         capabilities: impl Into<String>,
     ) -> Self {
-        Self {
-            id,
-            kind,
-            radio,
-            name: name.into(),
-            capabilities: capabilities.into(),
-            max_age: DEFAULT_MAX_AGE,
-        }
-    }
-
-    /// Use `max_age` as the age limit. Widen it only on a bench's figures: a platform that
-    /// delivers a whole scan at its end stamps the first channel seconds before the last.
-    #[must_use]
-    pub fn with_max_age(self, max_age: Duration) -> Self {
-        Self { max_age, ..self }
+        Self { id, kind, radio, name: name.into(), capabilities: capabilities.into() }
     }
 }
 
@@ -199,14 +184,14 @@ pub enum Pushed {
     Taken,
     /// The feed was full, so it was dropped and counted.
     Full,
-    /// Older than the feed's limit already, so it was refused and counted.
+    /// Older than [`MAX_AGE`] already, so it was refused and counted.
     Stale,
 }
 
 /// What the runtime takes from a feed at each drain ([`SightingFeed::drain`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Drained {
-    /// The sightings queued since the last drain, oldest first.
+    /// The sightings queued since the last drain, in the order they were pushed.
     pub sightings: Vec<Sighting>,
     /// Sightings dropped on a full feed, since it was made.
     pub dropped: u64,
@@ -268,7 +253,7 @@ impl SightingFeed {
     /// Offer one sighting, as of `now_ms` on the host's clock. Never blocks.
     pub fn push(&self, sighting: Sighting, now_ms: i64) -> Pushed {
         let mut inner = self.lock();
-        if is_stale(&sighting, now_ms, inner.info.max_age) {
+        if is_stale(&sighting, now_ms) {
             inner.refused += 1;
             return Pushed::Stale;
         }
@@ -319,12 +304,12 @@ impl SightingFeed {
     }
 }
 
-/// Whether `sighting` is older than `max_age` at `now_ms`. One stamped ahead of the clock is taken
-/// as heard then.
+/// Whether `sighting` is older than [`MAX_AGE`] at `now_ms`. One stamped ahead of the clock is
+/// taken as heard then.
 #[must_use]
-pub fn is_stale(sighting: &Sighting, now_ms: i64, max_age: Duration) -> bool {
+pub fn is_stale(sighting: &Sighting, now_ms: i64) -> bool {
     let age_ms = now_ms.saturating_sub(sighting.heard_at_ms()).max(0);
-    u128::from(age_ms.unsigned_abs()) > max_age.as_millis()
+    u128::from(age_ms.unsigned_abs()) > MAX_AGE.as_millis()
 }
 
 /// The channel number within its band of a center frequency in MHz, or `None` off every band's

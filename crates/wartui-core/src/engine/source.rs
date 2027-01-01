@@ -1,18 +1,20 @@
 //! A host source's sightings and states, as the runtime drains them from its feed.
 //!
-//! `docs/sources.md` § "Through the engine" has the rules, and this is where they hold. Each
-//! sighting is taken in one order, so no step sees what an earlier one dropped:
+//! `docs/sources.md` § "Through the engine" has the rules, and this is where they hold. A drain is
+//! taken in the order its sightings were heard, since a platform hands a scan over in no order. Each
+//! sighting then goes through the same steps, so none sees what an earlier one dropped:
 //!
 //! 1. **Only while the source should scan** ([`FleetEngine::source_scanning`]), so nothing is
 //!    recorded after a stop, and a Wi-Fi run records no Bluetooth source.
-//! 2. **Refused when older than the source's limit** at the event's `Now`. The wait in the feed
-//!    counts, since the sighting is placed where the host is now. One stamped ahead is taken as
-//!    heard now.
+//! 2. **Refused when older than [`MAX_AGE`](crate::source::MAX_AGE)** at the event's `Now`, so the
+//!    wait in the feed counts. One stamped ahead is taken as heard now.
 //! 3. **Dropped when its SSID is excluded**, before it counts or is recorded, as a node's is. Only
 //!    a Wi-Fi sighting has one: a cell's operator name is never matched.
-//! 4. **Placed** through the capture's chain, then **deduplicated** in the source's own table
-//!    (`dedup.rs`), which reads whether it was placed.
-//! 5. **Counted and recorded**, at the moment the engine took it: `rx_at` is never the heard time.
+//! 4. **Placed** where the host was when it was heard (`history.rs`), then **deduplicated** in the
+//!    source's own table (`dedup.rs`), which reads whether it was placed. The table runs on the
+//!    monotonic clock, by when each was taken.
+//! 5. **Counted and recorded**, at the moment it was heard, so a row's time and position are of one
+//!    moment.
 //!
 //! A cell takes the same path, in a Wi-Fi run as in a Wi-Fi and Bluetooth one, and is recorded as a
 //! [`Record::Cell`]. Its operator's name is no reason to record it sooner: the name belongs to the
@@ -30,6 +32,7 @@ use wartui_proto::dedup::{DEDUP_RSSI_GAIN_BLE_DB, DEDUP_RSSI_GAIN_WIFI_DB};
 
 use super::dedup::{HOST_DEDUP_GAIN_CELL_DB, HostDedup, Key, Name};
 use super::{ActionBatch, EngineConfig, FleetEngine, Now};
+use crate::position::Fix;
 use crate::record::{
     CellObservation, Observation, Origin, Record, SourceId, SourceRadio, SourceSeen,
 };
@@ -168,7 +171,7 @@ impl FleetEngine {
     pub(super) fn on_source(
         &mut self,
         id: SourceId,
-        sightings: Vec<Sighting>,
+        mut sightings: Vec<Sighting>,
         (dropped, refused): (u64, u64),
         now: Now,
         batch: &mut ActionBatch,
@@ -185,21 +188,26 @@ impl FleetEngine {
         if !scanning {
             return;
         }
+        // Stable, so those heard at one time keep the order they came in.
+        sightings.sort_by_key(Sighting::heard_at_ms);
+        let current = self.config.position.resolve_timed(now.unix_ms);
         for sighting in sightings {
-            self.on_source_sighting(id, sighting, now, batch);
+            self.on_source_sighting(id, sighting, current, now, batch);
         }
     }
 
-    /// One sighting, in the order the module's `//!` gives.
+    /// One sighting, through the steps the module's `//!` gives. `current` is the chain's position
+    /// now, and when it held on the host's clock.
     fn on_source_sighting(
         &mut self,
         id: SourceId,
         sighting: Sighting,
+        current: (Fix, Option<i64>),
         now: Now,
         batch: &mut ActionBatch,
     ) {
         let Some(source) = self.sources.get_mut(&id) else { return };
-        if is_stale(&sighting, now.unix_ms, source.info.max_age) {
+        if is_stale(&sighting, now.unix_ms) {
             source.refused += 1;
             return;
         }
@@ -209,7 +217,8 @@ impl FleetEngine {
             source.excluded += 1;
             return;
         }
-        let fix = self.config.position.resolve(now.unix_ms);
+        let heard_at_ms = sighting.heard_at_ms().min(now.unix_ms);
+        let fix = self.history.place(heard_at_ms, current, self.config.position.max_age());
         let (key, rssi, gain_db, names) = match &sighting {
             Sighting::Wifi { bssid, ssid, rssi, rcoi, .. } => {
                 let mut names = Vec::new();
@@ -244,7 +253,7 @@ impl FleetEngine {
         let observation = match sighting {
             Sighting::Wifi { bssid, ssid, security, channel, freq_mhz, rssi, rcoi, .. } => {
                 Observation {
-                    rx_at_ms: now.unix_ms,
+                    rx_at_ms: heard_at_ms,
                     origin: Origin::Host(id),
                     bssid,
                     ssid,
@@ -261,7 +270,7 @@ impl FleetEngine {
             }
             Sighting::Bluetooth { address, name, rssi, mfgr_id, .. } => {
                 Observation {
-                    rx_at_ms: now.unix_ms,
+                    rx_at_ms: heard_at_ms,
                     origin: Origin::Host(id),
                     bssid: address,
                     ssid: name,
@@ -278,10 +287,9 @@ impl FleetEngine {
                 }
             }
             Sighting::Cell { cell, arfcn, operator, dbm, .. } => {
-                let rx_at_ms = now.unix_ms;
                 self.count_cell(&cell);
                 batch.records.push(Record::Cell(CellObservation {
-                    rx_at_ms,
+                    rx_at_ms: heard_at_ms,
                     source: id,
                     cell,
                     arfcn,

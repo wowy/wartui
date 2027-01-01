@@ -23,8 +23,9 @@
 //!   2.4 GHz, and its networks are taken too. 5 GHz is then heard only by an adapter the operator
 //!   added.
 //!
-//! **The feed keeps its 5 s limit.** Read each second, an entry was 0 to 2 s old at the read on the
-//! bench, and its stamp is whole seconds ([`recon`]).
+//! **A sighting is placed by its stamp, which is whole seconds** ([`recon`]), so its position is up
+//! to a second's travel behind where it was heard. Read each second, an entry was 0 to 2 s old at the
+//! read on the bench, well within what the feed takes (`wartui_core::source::MAX_AGE`).
 //!
 //! **What it says about itself** ([`SourceState`]) is the same in both modes: `Off` while the run
 //! does not want it, `Absent` when no interface `pineapd` lists sits on a radio, and `RadioOff`
