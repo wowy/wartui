@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import XCUIAutomation
 
@@ -51,6 +52,9 @@ extension AppUITests {
       let app = fixture.app
       let disconnect = app.buttons["DISCONNECT"]
       let question = app.alerts["stop the capture and disconnect?"]
+      let saved = app.staticTexts.matching(
+        NSPredicate(format: "label BEGINSWITH 'disconnected; ' AND label ENDSWITH '.db saved'")
+      ).firstMatch
 
       #expect(fixture.appears(app.buttons["SIMULATE"]))
       app.buttons["SIMULATE"].tap()
@@ -74,6 +78,8 @@ extension AppUITests {
       disconnect.tap()
       #expect(fixture.appears(question.buttons["yes"]))
       question.buttons["yes"].tap()
+      // First, since the core takes the notice away after 8 s.
+      #expect(fixture.appears(saved))
       #expect(fixture.appears(app.buttons["FIND DEVICES"]))
       #expect(!disconnect.exists)
     }

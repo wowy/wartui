@@ -5,12 +5,13 @@ import WartuiCore
 struct DeviceTab: View {
   let stage: Stage
   let link: TextLine
+  let notice: Notice?
   let device: DeviceModel
   let send: (DeviceIntent) -> Void
 
   var body: some View {
     let phase = DevicePhase(stage)
-    ActionScreen(link) {
+    ActionScreen(link, notice: notice) {
       switch phase {
       case .noDevice:
         problem

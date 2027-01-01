@@ -19,6 +19,7 @@
     case devicePaired = "device-paired"
     case deviceConnecting = "device-connecting"
     case deviceProblem = "device-problem"
+    case deviceNotice = "device-notice"
     case deviceSimulated = "device-simulated"
     case scanIdle = "scan-idle"
     case scanWaiting = "scan-waiting"

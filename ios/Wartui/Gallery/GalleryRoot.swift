@@ -33,6 +33,7 @@
       case .devicePaired: ShellFixture(tab: .device, model: SampleModel.paired)
       case .deviceConnecting: ShellFixture(tab: .device, model: SampleModel.connecting)
       case .deviceProblem: ShellFixture(tab: .device, model: SampleModel.problem)
+      case .deviceNotice: ShellFixture(tab: .device, model: SampleModel.disconnected)
       case .deviceSimulated: ShellFixture(tab: .device, model: SampleModel.idle)
       case .scanIdle: ShellFixture(tab: .scan, model: SampleModel.idle)
       case .scanWaiting: ShellFixture(tab: .scan, model: SampleModel.waiting)

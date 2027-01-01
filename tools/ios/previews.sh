@@ -31,6 +31,7 @@ fixtures=(
   device-paired
   device-connecting
   device-problem
+  device-notice
   device-simulated
   scan-idle
   scan-waiting

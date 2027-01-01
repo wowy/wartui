@@ -4,11 +4,12 @@ import WartuiCore
 /// The Scan tab: a capture from its start to its summary, by the core's stage.
 struct ScanTab: View {
   let stage: Stage
+  let notice: Notice?
   let scan: ScanModel
   let send: (ScanIntent) -> Void
 
   var body: some View {
-    ActionScreen(scan.headline) {
+    ActionScreen(scan.headline, notice: notice) {
       if stage == .scanning, let elapsed = scan.elapsedS {
         Text(verbatim: ScanText.clock(elapsed)).monospacedDigit().chip()
       }

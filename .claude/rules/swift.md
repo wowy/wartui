@@ -154,7 +154,7 @@ the project.
   two tabs' screens. A tab with a screen of its own gets a folder.
 - **A fixture is a screen a debug build opens at launch**, by `-WartuiFixture NAME`
   (`ios/Wartui/Gallery/Fixture.swift`): the theme's gallery (`gallery-*`), each tab with no device
-  (`shell-*`), the Device tab with one (`device-*`), each stage of a capture (`scan-*`), and
+  (`shell-*`), the Device tab's other states (`device-*`), each stage of a capture (`scan-*`), and
   the excluded list that could not be read (`scan-list-unreadable`, `settings-*`). It draws canned models from a `FakeAppCore` and opens no store. With no
   argument the app itself opens. A UI test names a fixture, or a scratch store, so it never reads
   the simulator's stored settings.

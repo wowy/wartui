@@ -77,6 +77,12 @@
         remedy: .retry, bridge: "44:C0", over: .bluetooth)
     }
 
+    /// After a DISCONNECT that ended a capture, while the core says its file was saved.
+    static let disconnected = noDevice.with { model in
+      model.notice = Notice(
+        id: 1, line: ok("disconnected; wartui-2026-12-08-14-22-33.db saved"))
+    }
+
     /// A simulated device on a full carrier, with no capture running.
     static let idle = noDevice.with { model in
       model.stage = .idle
