@@ -6,7 +6,8 @@ import WartuiCore
 /// there is one, and the content.
 ///
 /// The buttons stand in a bar over the tab bar where the width is compact, and under the content at
-/// the trailing edge where it is regular.
+/// the trailing edge where it is regular. At the accessibility text sizes a bar of them could cover
+/// most of a small phone, so they go under the content at a compact width too, and scroll with it.
 struct ActionScreen<Accessory: View, Content: View, Actions: View>: View {
   let line: TextLine
   let notice: Notice?
@@ -44,7 +45,11 @@ struct ActionScreen<Accessory: View, Content: View, Actions: View>: View {
           }
           if let notice { NoticeCard(notice: notice) }
           content
-          if sizeClass == .regular { trailingActions }
+          if sizeClass == .regular {
+            trailingActions
+          } else if !hasActionBar {
+            stackedActions
+          }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
       }
@@ -53,10 +58,8 @@ struct ActionScreen<Accessory: View, Content: View, Actions: View>: View {
     .contentMargins(.horizontal, margin, for: .scrollContent)
     .scrollBounceBehavior(.basedOnSize)
     .safeAreaBar(edge: .bottom) {
-      if sizeClass != .regular {
-        VStack(spacing: gap) { actions }
-          .padding(.horizontal, margin)
-          .padding(.bottom, gap)
+      if hasActionBar {
+        stackedActions.padding(.horizontal, margin)
       }
     }
     .themeFont(.body)
@@ -68,6 +71,14 @@ struct ActionScreen<Accessory: View, Content: View, Actions: View>: View {
     typeSize.isAccessibilitySize
       ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
       : AnyLayout(HStackLayout(spacing: 12))
+  }
+
+  private var hasActionBar: Bool { sizeClass != .regular && !typeSize.isAccessibilitySize }
+
+  /// The buttons under each other, clear of the tab bar.
+  private var stackedActions: some View {
+    let gap = Layout.cardGap(for: sizeClass)
+    return VStack(spacing: gap) { actions }.padding(.bottom, gap)
   }
 
   private var trailingActions: some View {

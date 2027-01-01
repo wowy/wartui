@@ -44,6 +44,23 @@ extension AppUITests {
       #expect(app.staticTexts[findHint].exists)
     }
 
+    @Test func `device tab's buttons scroll with its content at the largest text size`() {
+      fixture.launch("device-problem", atLargestText: true)
+      defer { fixture.app.terminate() }
+      let app = fixture.app
+      let find = app.buttons["FIND DEVICES"]
+      let tabBar = app.tabBars.firstMatch
+
+      #expect(fixture.appears(app.staticTexts["not connected"]))
+      #expect(find.frame.maxY > tabBar.frame.minY)
+      // Each swipe moves most of a screen, so the button is one or two away.
+      for _ in 0..<4 where find.frame.maxY > tabBar.frame.minY { app.swipeUp() }
+
+      #expect(find.isHittable)
+      #expect(find.frame.maxY <= tabBar.frame.minY)
+      #expect(find.frame.minY > app.buttons["TRY AGAIN"].frame.maxY)
+    }
+
     /// The real core over its simulated device, with a capture running.
     @Test func `DISCONNECT asks first when a capture runs, and then lets the device go`() throws {
       fixture.launchOverScratchStore()

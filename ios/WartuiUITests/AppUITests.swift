@@ -15,8 +15,13 @@ struct FixtureApp {
 
   /// A test that launches ends its app too (`defer`). Left running, it is ended while the next
   /// test's is starting, and takes that one with it.
-  func launch(_ fixture: String) {
+  func launch(_ fixture: String, atLargestText: Bool = false) {
     app.launchArguments = ["-WartuiFixture", fixture]
+    if atLargestText {
+      app.launchArguments += [
+        "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
+      ]
+    }
     app.launch()
   }
 
