@@ -183,6 +183,10 @@ class RecordingSink : RadioInterface {
         reports.add("dropped $peer ${error.kind}")
     }
 
+    override fun devicesChanged() {
+        reports.add("devicesChanged")
+    }
+
     private fun describe(device: Heard): String {
         val id = device.id?.joinToString("") { "%02x".format(it) }
         return "${device.peer} id=$id name=${device.name} live=${device.live}"
