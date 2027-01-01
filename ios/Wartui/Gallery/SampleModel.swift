@@ -65,11 +65,10 @@
       model.scan.startLock = StartLock(wifi: lock, wifiBluetooth: lock)
     }
 
-    /// A connect that failed, on a device that lost its pairing.
+    /// A connect that failed, on a device that forgot this iPhone.
     static let problem = noDevice.with { model in
       model.device.connect.problem = Problem(
-        line: TextLine(
-          text: "the device no longer has a pairing with this phone", tone: .fault),
+        line: TextLine(text: "the device forgot this iPhone", tone: .fault),
         detail: [
           hint(
             "power-cycle the device, then tap TRY AGAIN within 2 minutes to pair again")
@@ -90,7 +89,7 @@
       model.device.bridge = BridgeCard(
         name: text("device 44:C0"), link: ok("simulated"), firmware: text("firmware 0.7.0"),
         uptime: text("up 2 h 14 min"), temperature: text("41 °C"), fan: text("fan 40%, 3,200 rpm"),
-        sd: text("SD 29.7 GB, 29.6 GB free"), bonds: text("bonds 0 of 4"), pairing: .closed,
+        sd: text("SD 29.7 GB, 29.6 GB free"), bonds: text("0 of 4 pairings used"), pairing: .closed,
         pairingLock: nil, pairingOffered: true, forgetLock: nil, forgetConfirm: [])
       model.device.slots = 14
       model.device.nodesLine = text("14 ok")
@@ -142,7 +141,7 @@
       model.scan.notes = [hint("storage 812 MB free: the capture stops at 256 MB")]
     }
 
-    /// A capture still open after the device lost this phone's pairing.
+    /// A capture still open after the device forgot this iPhone.
     static let runningLinkDown = runningWifi.with { model in
       model.link = LinkModel(
         kind: .bluetooth, up: false,

@@ -119,7 +119,7 @@
   @MainActor
   struct DeviceNoticeTests {
     private let lost = Notice(
-      id: 1, line: TextLine(text: "this phone no longer has a pairing", tone: .fault))
+      id: 1, line: TextLine(text: "this iPhone forgot the device", tone: .fault))
 
     @Test func `device tab leaves out a notice its problem repeats`() {
       var device = SampleModel.problem.device

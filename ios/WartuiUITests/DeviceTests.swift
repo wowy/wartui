@@ -33,8 +33,7 @@ extension AppUITests {
 
       fixture.launch("device-problem")
       #expect(
-        fixture.appears(
-          app.staticTexts["the device no longer has a pairing with this phone"]))
+        fixture.appears(app.staticTexts["the device forgot this iPhone"]))
       #expect(
         app.staticTexts[
           "power-cycle the device, then tap TRY AGAIN within 2 minutes to pair again"
