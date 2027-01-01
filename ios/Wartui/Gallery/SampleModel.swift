@@ -92,6 +92,7 @@
         sd: text("SD 29.7 GB, 29.6 GB free"), bonds: text("0 of 4 pairings used"), pairing: .closed,
         pairingLock: nil, pairingOffered: true, forgetLock: nil, forgetConfirm: [])
       model.device.slots = 14
+      model.device.nodes = (0..<14).map { node(in: $0) }
       model.device.nodesLine = text("14 ok")
       model.scan.headline = text("idle - 14 of 14 nodes ready")
       model.scan.position = warning("pos none")
@@ -101,6 +102,33 @@
       model.scan.slots = 14
       model.scan.nodes = (0..<14).map { NodeMark(tile: $0, label: "N\($0 + 1)", tone: .ok) }
       model.scan.startLock = StartLock(wifi: nil, wifiBluetooth: nil)
+    }
+
+    /// A device over Bluetooth, one node stale and one place on the carrier empty, with a receiver.
+    static let connected = idle.with { model in
+      model.link = LinkModel(kind: .bluetooth, up: true, line: ok("44:C0 up"))
+      model.device.bridge?.link = ok("MTU 247")
+      model.device.bridge?.firmware = text("firmware 3.1.8")
+      model.device.bridge?.bonds = text("2 of 4 pairings used")
+      model.device.bridge?.pairingOffered = false
+      model.device.nodes.removeLast()
+      model.device.nodes[3].status = warning("stale")
+      model.device.nodes[3].tail = "57:84"
+      model.device.nodesLine = warning("12 ok, 1 stale")
+      model.device.receiver = ReceiverCard(
+        status: ok("3D fix (DGPS)"),
+        solution: ["9 satellites used", "12:34:56 UTC", "altitude 41 m", "speed 0 km/h"].map(text),
+        sky: [])
+    }
+
+    /// The same device while its satellites are on screen.
+    static let connectedSky = connected.with { model in
+      model.device.receiver?.sky = [
+        SkyRow(system: "GPS", prn: 5, snr: 41, used: true),
+        SkyRow(system: "GPS", prn: 12, snr: 38, used: true),
+        SkyRow(system: "Galileo", prn: 7, snr: 29, used: false),
+        SkyRow(system: "GLONASS", prn: 3, snr: nil, used: false),
+      ]
     }
 
     static let waiting = idle.with { model in
@@ -184,6 +212,14 @@
 
     /// The same list, over a device that could scan.
     static let idleListUnreadable = idle.with { $0.loseExcludedList() }
+
+    /// A node that is well, in the slot `tile`. On a full carrier a link's slot byte is its tile.
+    private static func node(in tile: UInt8) -> NodeCard {
+      NodeCard(
+        slot: tile, tile: tile, label: "N\(tile + 1)", status: ok("alive"), tail: "10:\(tile + 11)",
+        firmware: text("v0.14.2"), share: text("1-11,36-48"), sightings: 48_912, batchesLost: 0,
+        temperature: text("52 °C"), supply: nil, powerCycleLock: nil)
+    }
 
     private static func text(_ text: String) -> TextLine { TextLine(text: text, tone: .text) }
     private static func hint(_ text: String) -> TextLine { TextLine(text: text, tone: .hint) }

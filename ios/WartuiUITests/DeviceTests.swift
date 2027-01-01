@@ -44,6 +44,24 @@ extension AppUITests {
       #expect(app.staticTexts[findHint].exists)
     }
 
+    @Test func `connected device shows each node as a button and an empty slot as none`() {
+      fixture.launch("device-connected")
+      defer { fixture.app.terminate() }
+      let app = fixture.app
+      let node = NSPredicate(format: "label MATCHES 'N[0-9]+, .*'")
+      let satellites = app.buttons["satellites"]
+
+      #expect(fixture.appears(app.buttons["N4, stale"]))
+      #expect(app.buttons.matching(node).count == 13)
+      #expect(app.buttons["N13, alive"].frame.height >= 44)
+      #expect(!app.descendants(matching: .any)["N14"].exists)
+      #expect(app.staticTexts["12 ok, 1 stale"].exists)
+      #expect(app.staticTexts["QWIIC GPS receiver"].exists)
+      #expect(satellites.exists)
+      #expect(satellites.frame.height >= 44)
+      #expect(app.buttons["DISCONNECT"].isEnabled)
+    }
+
     @Test func `device tab's buttons scroll with its content at the largest text size`() {
       fixture.launch("device-problem", atLargestText: true)
       defer { fixture.app.terminate() }

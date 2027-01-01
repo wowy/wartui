@@ -4,6 +4,9 @@
     "%@ %lld" : {
       "comment" : "A run of a band's channels, by the band's name and the run's first channel: 5 GHz 36."
     },
+    "%lld dB-Hz" : {
+      "comment" : "How well a satellite is heard: 38 dB-Hz."
+    },
     "%lld sightings" : {
       "comment" : "VoiceOver's value for a bar of the channel chart.",
       "localizations" : {
@@ -75,6 +78,9 @@
     "OPEN SCAN" : {
       "comment" : "The button that opens the Scan tab, where a capture is started."
     },
+    "QWIIC GPS receiver" : {
+      "comment" : "The title of the card for the GPS receiver on the device. QWIIC is the port's label on the case."
+    },
     "SIMULATE" : {
       "comment" : "A debug build's button that connects a simulated device."
     },
@@ -141,6 +147,9 @@
     "commit" : {
       "comment" : "The commit the app was built from, on the about card."
     },
+    "device settings" : {
+      "comment" : "VoiceOver's name for the gear that opens the device's settings."
+    },
     "file" : {
       "comment" : "The summary's row for the capture file's name."
     },
@@ -156,6 +165,9 @@
     "not connected" : {
       "comment" : "The title of the card that says why a device did not connect."
     },
+    "not tracked" : {
+      "comment" : "A satellite the GPS receiver knows of and does not hear."
+    },
     "paired devices" : {
       "comment" : "The title of the card that lists the devices set up on this phone."
     },
@@ -165,6 +177,9 @@
     "rows written" : {
       "comment" : "The summary's row for the rows written to the capture file."
     },
+    "satellites" : {
+      "comment" : "Opens the list of the satellites the GPS receiver sees."
+    },
     "time" : {
       "comment" : "The summary's row for how long the capture ran."
     },
@@ -173,6 +188,9 @@
     },
     "unique BLE" : {
       "comment" : "The caption of the count of Bluetooth devices heard."
+    },
+    "used" : {
+      "comment" : "Marks a satellite the position comes from."
     },
     "version" : {
       "comment" : "The app's version, on the about card."

@@ -35,6 +35,9 @@
       case .deviceProblem: ShellFixture(tab: .device, model: SampleModel.problem)
       case .deviceNotice: ShellFixture(tab: .device, model: SampleModel.disconnected)
       case .deviceSimulated: ShellFixture(tab: .device, model: SampleModel.idle)
+      case .deviceConnected: ShellFixture(tab: .device, model: SampleModel.connected)
+      case .deviceSky:
+        ShellFixture(tab: .device, model: SampleModel.connectedSky, isSkyOpen: true)
       case .scanIdle: ShellFixture(tab: .scan, model: SampleModel.idle)
       case .scanWaiting: ShellFixture(tab: .scan, model: SampleModel.waiting)
       case .scanRunning: ShellFixture(tab: .scan, model: SampleModel.running)
@@ -54,15 +57,17 @@
   /// The real shell over a fake core, open on one tab.
   private struct ShellFixture: View {
     let tab: AppTab
+    let isSkyOpen: Bool
     @State private var store: AppStore
 
-    init(tab: AppTab, model: AppModel = SampleModel.noDevice) {
+    init(tab: AppTab, model: AppModel = SampleModel.noDevice, isSkyOpen: Bool = false) {
       self.tab = tab
+      self.isSkyOpen = isSkyOpen
       _store = State(initialValue: AppStore(core: FakeAppCore(model)))
     }
 
     var body: some View {
-      Shell(store: store, opening: tab).task { await store.follow() }
+      Shell(store: store, opening: tab, isSkyOpen: isSkyOpen).task { await store.follow() }
     }
   }
 

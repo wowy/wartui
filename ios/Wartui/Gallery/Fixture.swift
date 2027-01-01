@@ -21,6 +21,8 @@
     case deviceProblem = "device-problem"
     case deviceNotice = "device-notice"
     case deviceSimulated = "device-simulated"
+    case deviceConnected = "device-connected"
+    case deviceSky = "device-sky"
     case scanIdle = "scan-idle"
     case scanWaiting = "scan-waiting"
     case scanRunning = "scan-running"

@@ -1,13 +1,30 @@
 import SwiftUI
 import WartuiCore
 
-/// The Device tab: finding a device, connecting to it, and the device's card, by the core's stage.
+/// The Device tab: finding a device, connecting to it, and the device, its nodes and its GPS
+/// receiver, by the core's stage.
 struct DeviceTab: View {
   let stage: Stage
   let link: TextLine
   let notice: Notice?
   let device: DeviceModel
   let send: (DeviceIntent) -> Void
+
+  @Environment(\.scenePhase) private var scenePhase
+  @State private var sky: SkyWatch
+
+  /// `isSkyOpen` opens the satellites at once, for a fixture.
+  init(
+    stage: Stage, link: TextLine, notice: Notice?, device: DeviceModel, isSkyOpen: Bool = false,
+    send: @escaping (DeviceIntent) -> Void
+  ) {
+    self.stage = stage
+    self.link = link
+    self.notice = notice
+    self.device = device
+    self.send = send
+    _sky = State(initialValue: SkyWatch(isOpen: isSkyOpen))
+  }
 
   var body: some View {
     let phase = DevicePhase(stage)
@@ -22,13 +39,40 @@ struct DeviceTab: View {
         ConnectingCard(progress: device.connect.progress)
         problem
       case .connected:
-        if let card = device.bridge { DeviceCard(card: card) }
+        connected
       }
     } actions: {
       ForEach(DeviceAction.shown(in: phase), id: \.self) { action in
         DeviceButton(action: action, device: device, send: send)
       }
     }
+    .onAppear { updateSky { $0.isTabShown = true } }
+    .onDisappear { updateSky { $0.isTabShown = false } }
+    .onChange(of: scenePhase) { updateSky() }
+    .onChange(of: device.receiver == nil) { updateSky() }
+  }
+
+  @ViewBuilder private var connected: some View {
+    if let card = device.bridge { DeviceCard(card: card) }
+    NodeTilesCard(line: device.nodesLine, places: device.places) { _ in }
+    if let receiver = device.receiver {
+      GPSReceiverCard(
+        receiver: receiver,
+        isSkyOpen: Binding(get: { sky.isOpen }, set: { open in updateSky { $0.isOpen = open } }))
+    }
+    ForEach(Array((device.faults + device.notes).enumerated()), id: \.offset) { _, line in
+      TonedText(line)
+    }
+  }
+
+  /// Makes `change` and tells the core where that brings the satellites on screen or takes them off.
+  private func updateSky(_ change: (inout SkyWatch) -> Void = { _ in }) {
+    var next = sky
+    change(&next)
+    let intent = next.report(
+      hasReceiver: device.receiver != nil, isForeground: scenePhase != .background)
+    sky = next
+    if let intent { send(intent) }
   }
 
   @ViewBuilder private var problem: some View {

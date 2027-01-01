@@ -4,12 +4,14 @@ import WartuiCore
 /// The five tabs. iPadOS shows them as a bar on top that opens into a sidebar.
 struct Shell: View {
   let store: AppStore
+  let isSkyOpen: Bool
   @State private var selected: AppTab
 
   /// Opens on `tab`, or on the one the model calls for. It is read once: a later model moves nobody
-  /// off the tab they are on.
-  init(store: AppStore, opening tab: AppTab? = nil) {
+  /// off the tab they are on. `isSkyOpen` is the Device tab's.
+  init(store: AppStore, opening tab: AppTab? = nil, isSkyOpen: Bool = false) {
     self.store = store
+    self.isSkyOpen = isSkyOpen
     _selected = State(initialValue: tab ?? .first(for: store.model))
   }
 
@@ -33,7 +35,8 @@ struct Shell: View {
     switch tab {
     case .device:
       DeviceTab(
-        stage: store.model.stage, link: link, notice: notice, device: store.model.device
+        stage: store.model.stage, link: link, notice: notice, device: store.model.device,
+        isSkyOpen: isSkyOpen
       ) {
         store.send(.device($0))
       }

@@ -55,11 +55,22 @@ The Device tab leaves it out where its `not connected` card says the same.
 
 | Tab | What it shows |
 |---|---|
-| Device | With no device, the paired devices and FIND DEVICES ([§ "Pairing a device"](#pairing-a-device)), and SIMULATE in a debug build. Once connected, the device's name, firmware, temperature, fan, SD card and pairings, and DISCONNECT, which asks first while a capture runs |
+| Device | With no device, the paired devices and FIND DEVICES ([§ "Pairing a device"](#pairing-a-device)), and SIMULATE in a debug build. Once connected, the device, its nodes and its GPS receiver ([§ "Device"](#device)), and DISCONNECT, which asks first while a capture runs |
 | Scan | A capture, from its START to its summary |
 | Map | `No position yet` |
 | Captures | `no captures yet`, and OPEN SCAN, when there are none. When there are some, no list of them |
 | Settings | The app's version and commit. Above them, a line for each stored setting that could not be used, and START NEW LIST when the excluded SSIDs could not be read |
+
+### Device
+
+While a device is connected, the tab shows:
+
+- **The device**: its firmware, temperature, fan, SD card and pairings.
+- **The nodes**: how many are in each state, and a tile for each slot, in the color of its node's
+  state. A triangle marks a node that needs a look. An outline is a slot with no node.
+- **The GPS receiver**, while one on the QWIIC port talks: its fix, the time, the altitude and the
+  speed. Open `satellites` for each satellite's signal, and whether the fix uses it.
+- **Faults and notes**, under the cards.
 
 ### Scan
 
@@ -169,7 +180,7 @@ iOS empties `Library/Caches` when storage is very low.
 - Keep the link with the screen off or the app in the background, where iOS suspends the app
   ([§ "Scan"](#scan)).
 - Keep the screen on by itself during a capture.
-- Show a device's nodes, change its settings or forget every pairing it keeps.
+- Open a node from its tile, change a device's settings or forget every pairing it keeps.
 - Use the phone's location, so no sighting it records has a position from the phone.
 - Draw the map.
 - List, share, save, upload or delete captures.
