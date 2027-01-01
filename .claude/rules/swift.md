@@ -144,10 +144,11 @@ the project.
   semantic color.
 - `ios/Wartui/Theme/` is where the tokens and the styles live. Only `TonedText.swift` there imports
   `WartuiCore`, so a widget's target can take the rest of the folder.
-- **Two folders name the binding's objects**, `TonedText.swift` aside: `ios/Wartui/Core/`, which
-  holds the `AppCore` seam, its launch and the `AppStore` the views read, and `ios/Wartui/Stores/`,
-  the app's `UserDefaults` and the Keychain. A view takes the binding's model values from the store and
-  sends its intents through it.
+- **Three folders name the binding's objects**, `TonedText.swift` aside: `ios/Wartui/Core/`, which
+  holds the `AppCore` seam, its launch and the `AppStore` the views read, `ios/Wartui/Stores/`,
+  the app's `UserDefaults` and the Keychain, and `ios/Wartui/Bluetooth/`, the binding's radio and
+  device picker. A view takes the binding's model values from the store and sends its intents
+  through it.
 - `ios/Wartui/Shell/` holds the tabs and the frame of a screen with buttons (`ActionScreen`).
   `ios/Wartui/Device/` and `ios/Wartui/Scan/` hold those
   two tabs' screens. A tab with a screen of its own gets a folder.

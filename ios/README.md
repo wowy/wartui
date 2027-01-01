@@ -3,8 +3,9 @@
 Wartui, bundle `racing.deadbear.wartui`, runs a wartui device from an iPhone or an iPad. It needs
 iOS or iPadOS 27 or later. The [root `README.md`](../README.md) introduces the device.
 
-The app runs a capture over a simulated device, in a debug build. It finds no real device
-([§ "What it does not do"](#what-it-does-not-do)).
+The app finds, pairs and connects a device over Bluetooth, and runs a capture over it while the app
+is open ([§ "What it does not do"](#what-it-does-not-do)). A debug build also runs one over a
+simulated device.
 
 This directory is the Xcode project. The app is written in SwiftUI over the generated binding in
 [`crates/wartui-ffi/swift`](../crates/wartui-ffi/README.md), and
@@ -50,7 +51,7 @@ a sidebar. The first line of each is a prompt that says what the device, or the 
 
 | Tab | What it shows |
 |---|---|
-| Device | The device: its name, firmware, temperature, fan, SD card and pairings. With none, the prompt alone, and SIMULATE in a debug build |
+| Device | With no device, the paired devices and FIND DEVICES ([§ "Pairing a device"](#pairing-a-device)), and SIMULATE in a debug build. Once connected, the device's name, firmware, temperature, fan, SD card and pairings, and DISCONNECT, which asks first while a capture runs |
 | Scan | A capture, from its START to its summary |
 | Map | `No position yet` |
 | Captures | `no captures yet`, and OPEN SCAN, when there are none. When there are some, no list of them |
@@ -77,6 +78,37 @@ a sidebar. The first line of each is a prompt that says what the device, or the 
 - **STOP asks first.** A yes writes the last batch and closes the capture file.
 - **Faults and notes are listed under the cards**, such as low storage.
 
+## Pairing a device
+
+The device needs firmware 3.1.8 or later. An older one never shows in the search.
+
+1. Power-cycle the device. It takes a new phone for 2 minutes.
+2. On the Device tab, tap FIND DEVICES. iOS opens its own picker. Start the search there, and it
+   shows the device as `wartui 96:C4`, its last two octets. Swipe between devices when it finds
+   several.
+3. Set the device up in the picker. That pairs it, with no second request, and the app connects as
+   the picker closes.
+
+The app asks for no Bluetooth permission: the picker gives it the devices you set up, and no other.
+
+After that, the app connects to the device last used by itself when it opens. To connect another one
+set up before, tap FIND DEVICES and close the picker, which hides the devices already set up. The tab
+then lists them under `paired devices`: tap one to connect.
+
+**A device that does not show is outside its 2 minutes, or connected to something else.** It takes
+one Bluetooth connection at a time. Power-cycle it, then tap FIND DEVICES again.
+
+When a connection fails, the `not connected` card says why, and has TRY AGAIN where that helps:
+
+| The card says | What to do |
+|---|---|
+| `the device no longer has a pairing with this phone` | Power-cycle the device and tap TRY AGAIN within 2 minutes. iOS asks to remove the device first, then the picker finds it again. |
+| `Bluetooth is off` | Turn Bluetooth on in Control Center, then tap TRY AGAIN. |
+| `the device is not answering` | Power the device and come closer, or disconnect the phone or computer using it. The app keeps trying by itself. |
+
+To remove a device from the phone, forget it in iOS's Settings. TRY AGAIN or FIND DEVICES sets it up
+again, within 2 minutes of a power-cycle.
+
 ## Settings that cannot be read
 
 One setting that cannot be used costs that setting alone. The app goes back to its default, and the
@@ -102,7 +134,7 @@ A debug build takes two, in the scheme's arguments in Xcode, or after the bundle
 | Argument | What it opens |
 |---|---|
 | `-WartuiFixture NAME` | One screen over sample data, with no app core and no stored settings. `Wartui/Gallery/Fixture.swift` lists the names |
-| `-WartuiStore scratch` | The app itself, over new settings, captures and API keys of that launch's own, apart from the ones it keeps |
+| `-WartuiStore scratch` | The app itself, over new settings, captures and API keys of that launch's own, apart from the ones it keeps. It has no radio: FIND DEVICES says `Bluetooth is not available to the app` |
 
 ```sh
 xcrun simctl launch booted racing.deadbear.wartui -WartuiStore scratch
@@ -113,7 +145,7 @@ xcrun simctl launch booted racing.deadbear.wartui -WartuiStore scratch
 | What | Where | In the phone's backups |
 |---|---|---|
 | Captures | Application Support | Yes: a capture cannot be made again |
-| Settings | The app's preferences (`UserDefaults`) | Yes |
+| Settings, and the last two octets of each device set up | The app's preferences (`UserDefaults`) | Yes |
 | Territories and firmware images | `Library/Caches` | No: both can be downloaded again |
 | A share's and an upload's files | The temporary directory | No |
 | API keys | The Keychain | They never move to another iPhone or iPad |
@@ -122,7 +154,10 @@ iOS empties `Library/Caches` when storage is very low.
 
 ## What it does not do
 
-- Find, pair or connect a device, over Bluetooth or a cable.
+- Connect a device over a cable. iOS gives an app no USB serial device.
+- Keep the link with the screen off or the app in the background. iOS suspends the app, so keep it
+  open while it captures.
+- Show a device's nodes, change its settings or forget every pairing it keeps.
 - Use the phone's location, so no sighting it records has a position from the phone.
 - Draw the map.
 - List, share, save, upload or delete captures.
