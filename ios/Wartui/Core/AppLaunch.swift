@@ -16,11 +16,25 @@ nonisolated extension HostForm {
   }
 }
 
+nonisolated extension Radio {
+  /// The phone's Bluetooth as the core's radio, with its devices found and paired in iOS's picker.
+  ///
+  /// It activates `session`, so make it as the core starts and not before.
+  static func bluetooth(
+    session: any AccessorySession, ids: AccessoryIds, scenes: any SceneActivity, log: any AppLog
+  ) -> Radio {
+    let driver = BluetoothDriver(session: session, ids: ids, scenes: scenes, log: log)
+    let radio = Radio.withPicker(driver: driver, picker: driver)
+    driver.attach(radio)
+    return radio
+  }
+}
+
 /// `AppLaunch` over the binding, with the captures under one directory and what can be downloaded
 /// again under another.
 ///
-/// The core gets none of the phone's radios, location, health or USB: the app has no adapter for
-/// any of them yet.
+/// The core gets none of the phone's location, health or USB, and none of its radios as a source of
+/// sightings: the app has no adapter for any of them yet.
 nonisolated struct BindingLaunch: AppLaunch {
   /// The captures.
   let directory: URL
@@ -31,9 +45,12 @@ nonisolated struct BindingLaunch: AppLaunch {
   let build: BuildInfo
   /// Whether this is an iPhone or an iPad, which the core's lines name.
   let form: HostForm
+  /// Makes the radio the core reaches a device over, or nil for a core with none. It is called in
+  /// `start()` alone, since a live radio activates iOS's accessory session.
+  let makeRadio: (@Sendable () -> Radio)?
   let log: any AppLog
 
-  /// The app's own files, settings, keys and build.
+  /// The app's own files, settings, keys and build, and the phone's Bluetooth.
   static func live(form: HostForm, log: any AppLog) -> BindingLaunch {
     BindingLaunch(
       directory: .applicationSupportDirectory,
@@ -42,6 +59,11 @@ nonisolated struct BindingLaunch: AppLaunch {
       secrets: KeychainSecretStore(service: "racing.deadbear.wartui.api-keys", log: log),
       build: .current,
       form: form,
+      makeRadio: {
+        .bluetooth(
+          session: SystemAccessorySession(), ids: AccessoryIds(), scenes: ConnectedScenes(),
+          log: log)
+      },
       log: log)
   }
 
@@ -59,7 +81,7 @@ nonisolated struct BindingLaunch: AppLaunch {
 
   #if DEBUG
     /// Files, settings and keys of this launch's own, so a test over the real core neither reads nor
-    /// changes what the simulator holds.
+    /// changes what the simulator holds. It has no radio, since the devices set up are the app's.
     static func scratch(form: HostForm, log: any AppLog) -> BindingLaunch {
       let name = UUID().uuidString
       let directory = URL.temporaryDirectory.appending(path: "scratch-\(name)")
@@ -71,6 +93,7 @@ nonisolated struct BindingLaunch: AppLaunch {
           service: "racing.deadbear.wartui.api-keys.scratch-\(name)", log: log),
         build: .current,
         form: form,
+        makeRadio: nil,
         log: log)
     }
   #endif
@@ -111,7 +134,7 @@ nonisolated struct BindingLaunch: AppLaunch {
     do {
       return BindingAppCore(
         app: try WartuiCore.WartuiApp.start(
-          config: config, radio: nil, settings: .open(store: settings, secrets: secrets),
+          config: config, radio: makeRadio?(), settings: .open(store: settings, secrets: secrets),
           location: nil, health: nil))
     } catch {
       // Its one error is a missing temporary directory, which it checks for on Android alone.

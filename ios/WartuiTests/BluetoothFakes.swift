@@ -30,6 +30,9 @@ nonisolated final class FakeAccessorySession: AccessorySession {
   /// Every call so far.
   var calls: [Call] { state.withLock { $0.calls } }
 
+  /// Whether the driver has activated it.
+  var isActivated: Bool { state.withLock { $0.deliver != nil } }
+
   var accessories: [Accessory] {
     get { state.withLock { $0.accessories } }
     set { state.withLock { $0.accessories = newValue } }
