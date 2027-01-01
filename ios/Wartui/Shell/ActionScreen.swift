@@ -16,8 +16,6 @@ struct ActionScreen<Accessory: View, Content: View, Actions: View>: View {
 
   @Environment(\.horizontalSizeClass) private var sizeClass
   @Environment(\.dynamicTypeSize) private var typeSize
-  /// How wide a button is beside another. It grows with the text in it.
-  @ScaledMetric(relativeTo: .headline) private var actionWidth = Layout.actionWidth
 
   init(
     _ line: TextLine,
@@ -81,6 +79,6 @@ struct ActionScreen<Accessory: View, Content: View, Actions: View>: View {
   }
 
   private var sizedActions: some View {
-    ForEach(subviews: actions) { $0.frame(maxWidth: actionWidth) }
+    ForEach(subviews: actions) { $0.actionWidth() }
   }
 }

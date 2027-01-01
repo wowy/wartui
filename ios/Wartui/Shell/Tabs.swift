@@ -71,14 +71,11 @@ struct SettingsTab: View {
   }
 
   private var about: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Text("about").foregroundStyle(.textSecondary).accessibilityAddTraits(.isHeader)
+    GroupBox("about") {
       LabeledContent("version", value: build.version ?? "")
       LabeledContent("commit", value: build.commit ?? "")
     }
-    .padding(Layout.cardPadding)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .glassCard()
+    .groupBoxStyle(.glassCard)
   }
 }
 
@@ -88,10 +85,6 @@ private struct FaultsCard: View {
   let settings: SettingsModel
   let startNewList: () -> Void
 
-  @Environment(\.horizontalSizeClass) private var sizeClass
-  /// How wide the button is where the width is regular. It grows with the text in it.
-  @ScaledMetric(relativeTo: .headline) private var actionWidth = Layout.actionWidth
-
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
       VStack(alignment: .leading, spacing: 12) {
@@ -100,8 +93,7 @@ private struct FaultsCard: View {
       if settings.excludedLock != nil {
         Button("START NEW LIST", action: startNewList)
           .buttonStyle(.action(.stop))
-          .frame(maxWidth: sizeClass == .regular ? actionWidth : .infinity)
-          .frame(maxWidth: .infinity, alignment: .trailing)
+          .cardAction()
       }
     }
     .padding(Layout.cardPadding)
