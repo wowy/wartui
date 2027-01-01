@@ -21,10 +21,10 @@
 //! The gps section holds two rows. Wait for gps is the file's `[gps] wait-for-fix`, which `run`
 //! reads at launch. A run decides at launch whether it waits, so the row applies from the next
 //! launch. The waiting-for-GPS pop-up's box writes the same key, through
-//! [`Settings::save_wait_for_fix`]. Update rate is the rate of the receiver read, the device's or
-//! one on a host port, which the host holds rather than the receiver: it shows the rate in force,
-//! `Enter` sends it to the engine and the host's receivers when it moved, which write it to the
-//! receiver at once, and saves it as `[gps] rate-hz` for the next launch.
+//! [`Settings::save_wait_for_fix`]. Gps update rate is the rate of the receiver read, the device's
+//! or one on a host port, which the host holds rather than the receiver: it shows the rate in
+//! force, `Enter` sends it to the engine and the host's receivers when it moved, which write it to
+//! the receiver at once, and saves it as `[gps] rate-hz` for the next launch.
 //!
 //! On `Enter` the modal hands its rows to [`Controls::apply`] as [`Form::edit`] makes them, and
 //! words what it did. Every write to `wartui.toml` goes through [`Settings`]
@@ -610,7 +610,7 @@ pub(super) fn draw_settings_modal(frame: &mut Frame<'_>, modal: &mut ConfigModal
         ),
         (
             Some(Field::GpsRate),
-            row("update rate", &format!("{} Hz", modal.form.gps_rate()), Field::GpsRate),
+            row("gps update rate", &format!("{} Hz", modal.form.gps_rate()), Field::GpsRate),
         ),
         (None, Line::default()),
         (None, Line::from("api keys")),
@@ -1307,7 +1307,7 @@ mod tests {
         let at = |text: &str| lines.iter().position(|line| line.contains(text));
         let header = at("│gps ").unwrap_or_else(|| panic!("no gps section: {rendered}"));
         assert_eq!(at("wait for gps      ◂ on ▸"), Some(header + 1), "{rendered}");
-        assert_eq!(at("update rate       ◂ 2 Hz ▸"), Some(header + 2), "{rendered}");
+        assert_eq!(at("gps update rate   ◂ 2 Hz ▸"), Some(header + 2), "{rendered}");
         assert!(at("excluded ssids").is_some_and(|row| row + 2 == header), "{rendered}");
         assert!(at("api keys").is_some_and(|row| row == header + 4), "{rendered}");
     }
@@ -3043,7 +3043,7 @@ mod tests {
         assert!(row(20).starts_with("│speed             ◂ 8 MHz ▸"), "{rendered}");
         assert!(row(19).starts_with("│debug log         ◂ on ▸"), "{rendered}");
         assert!(row(18).starts_with("│sd card "), "{rendered}");
-        assert!(row(11).starts_with("│update rate       ◂ 5 Hz ▸"), "{rendered}");
+        assert!(row(11).starts_with("│gps update rate   ◂ 5 Hz ▸"), "{rendered}");
         assert!(row(10).starts_with("│wait for gps      ◂ on ▸"), "{rendered}");
         assert!(row(9).starts_with("│gps "), "{rendered}");
         // Every row fits, so the right border carries no scrollbar.
@@ -3107,7 +3107,7 @@ mod tests {
     /// The rows from `wait for gps` to `format`, which show at 80×16 with `format` selected.
     const BOTTOM_ROWS: [&str; 12] = [
         "wait for gps",
-        "update rate",
+        "gps update rate",
         "",
         "api keys",
         "wdgwars",
@@ -3141,7 +3141,7 @@ mod tests {
             "",
             "gps",
             "wait for gps",
-            "update rate",
+            "gps update rate",
             "",
             "api keys",
             "wdgwars",

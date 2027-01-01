@@ -14,8 +14,8 @@
 //!
 //! **The rate reaches every receiver read.** The engine sets the bridge's receiver. Each receiver
 //! on a host port is asked for the session's rate as the capture starts ([`Gps::want_rate`]), and
-//! [`Controls`] holds them, so a moved `update rate` row and a sky on screen reach them too. Their
-//! readers write it (`wartui-desktop`'s `gps`).
+//! [`Controls`] holds them, so a moved `gps update rate` row and a sky on screen reach them too.
+//! Their readers write it (`wartui-desktop`'s `gps`).
 //!
 //! **[`Session::stop`] is the one way out.** It stops the capture, whose engine stops the scan
 //! first, and waits for the store's last batch to commit and the capture's end time to be written,

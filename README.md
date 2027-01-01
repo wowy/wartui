@@ -167,7 +167,7 @@ the pop-up again if the run still waits.
 | Key                 | What it does                                                                                                                                   |
 |---------------------|------------------------------------------------------------------------------------------------------------------------------------------------|
 | `↑` `↓` / `k` `j`   | Move between rows                                                                                                                              |
-| `←` `→` / `h` `l`   | Change the selected row; the channels, scan plan and sd speed wrap, the fan, sparse nodes and update rate stop at their ends                   |
+| `←` `→` / `h` `l`   | Change the selected row; the channels, scan plan and sd speed wrap, the fan, sparse nodes and gps update rate stop at their ends               |
 | Type / paste        | On `wdgwars`, `wigle name` or `wigle token`: enter it (`Backspace`, `ctrl-u` clears)                                                           |
 | `Enter` / `→` / `l` | On the `excluded ssids` row: open its page                                                                                                     |
 | `Enter`             | On the `format` row: ask to format the SD card, then `y` erases and formats it                                                                 |

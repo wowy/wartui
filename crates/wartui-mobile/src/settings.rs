@@ -65,9 +65,10 @@
 //! **With no device, the model locks every device row `no device` itself.** `Form::offline` leaves
 //! the rate unlocked, and the form would step it. A step on a row the model locks or hides is
 //! ignored. A capture with no device reads the same, though it has a view ([`device`]), and its
-//! engine takes the excluded list as any capture's does. The update rate row shows only while the
-//! device's receiver talks, the rule the Device tab's receiver card follows. A rate staged as the
-//! row hides steps back to the seeded rate, so an Apply never sends a row the operator cannot see.
+//! engine takes the excluded list as any capture's does. The gps update rate row shows only while
+//! the device's receiver talks, the rule the Device tab's receiver card follows. A rate staged as
+//! the row hides steps back to the seeded rate, so an Apply never sends a row the operator cannot
+//! see.
 //!
 //! **While an update runs, the model locks every device row `an update is running`.** The update
 //! holds the link, so nothing would take a step or an Apply. The form keeps what it staged, since
@@ -397,7 +398,7 @@ pub(crate) fn device(stage: Stage, view: Option<&View>) -> Option<&View> {
     }
 }
 
-/// Whether the tab hides `row`: the update rate, while the device's receiver does not talk.
+/// Whether the tab hides `row`: the gps update rate, while the device's receiver does not talk.
 pub(crate) fn hidden(row: Row, device: Option<&View>) -> bool {
     row == Row::GpsRate && device.and_then(wording::bridge_receiver).is_none()
 }
