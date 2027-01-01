@@ -82,8 +82,11 @@ extension BluetoothDriver: PickerDriver {
 
   /// Keeps the octets of the device the picker set up, by the identifier it has from now on.
   func keep(_ accessory: Accessory) {
-    guard let octets = picking?.offered.first(where: { $0.item.label == accessory.label })?.octets
-    else { return }
+    guard let offered = picking?.offered else { return }
+    guard let octets = offered.first(where: { $0.item.label == accessory.label })?.octets else {
+      log.warn("a device set up in the picker matches no label offered")
+      return
+    }
     ids.save(octets, for: accessory.identifier)
     picking?.added = Heard(
       peer: accessory.identifier.uuidString, id: octets, name: accessory.label, live: true)

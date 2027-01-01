@@ -162,6 +162,17 @@ final class PickerDriverTests {
     #expect(radio.answers == [.init(request: 1, outcome: .picked(device: device))])
   }
 
+  @Test func `picker driver logs a device set up when it matches no label offered`() async {
+    await openPicker()
+    session.send(discovered(octets))
+
+    session.send(added("wartui 96:C4"))
+    await driver.settle()
+
+    #expect(ids.octets(for: identifier) == nil)
+    #expect(log.lines == ["a device set up in the picker matches no label offered"])
+  }
+
   @Test func `picker driver answers no device when picker is canceled`() async {
     await openPicker()
     session.send(discovered(octets))
