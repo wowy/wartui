@@ -987,11 +987,12 @@ pub fn forget_follows(over: LinkOver, host: Host) -> Vec<String> {
     match over {
         LinkOver::Bluetooth if host.platform == HostPlatform::Ios => vec![
             format!(
-                "this {}'s link will end. to reconnect, tap TRY AGAIN and pick the device again.",
+                "the device will disconnect this {}. to reconnect, tap TRY AGAIN and pick the \
+                 device again.",
                 host.noun()
             ),
-            "every other phone and computer must pair again too. all but an iPhone or iPad must \
-             first forget the device in Bluetooth settings."
+            "you must also pair every other phone and computer again. on all but an iPhone or \
+             iPad, first forget the device in Bluetooth settings."
                 .to_owned(),
         ],
         LinkOver::Bluetooth => vec![
@@ -1002,11 +1003,11 @@ pub fn forget_follows(over: LinkOver, host: Host) -> Vec<String> {
             ),
             "every other phone and computer must do the same.".to_owned(),
         ],
-        LinkOver::Usb | LinkOver::Simulated if host.platform == HostPlatform::Ios => vec![
-            "every phone and computer paired with this device, this one included, must pair again. \
-             all but an iPhone or iPad must first forget the device in Bluetooth settings."
-                .to_owned(),
-        ],
+        LinkOver::Usb | LinkOver::Simulated if host.platform == HostPlatform::Ios => vec![format!(
+            "you must pair every phone and computer with this device again, this {} included. on \
+             all but an iPhone or iPad, first forget the device in Bluetooth settings.",
+            host.noun()
+        )],
         LinkOver::Usb | LinkOver::Simulated => vec![
             "every phone and computer paired with this device, this one included, must forget it \
              in its Bluetooth settings and pair again."
@@ -1034,8 +1035,8 @@ pub const fn forgot_all_detail(host: Host) -> &'static str {
 pub const NOT_FORGOTTEN: &str = "the device still has a pairing: try again";
 
 /// The notice once the device reports every pairing forgotten, over USB or the simulator.
-pub const FORGOTTEN_ALL: &str = "every pairing forgotten: each phone and computer must forget the \
-                                 device in its Bluetooth settings and pair again";
+pub const FORGOTTEN_ALL: &str = "the device forgot every pairing: each phone and computer must \
+                                 forget the device in its Bluetooth settings and pair again";
 
 /// [`FORGOTTEN_ALL`] for `host`: an iPhone or iPad pairs again with nothing to forget first.
 #[must_use]
@@ -1043,8 +1044,8 @@ pub const fn forgotten_all(host: Host) -> &'static str {
     match host.platform {
         HostPlatform::Android => FORGOTTEN_ALL,
         HostPlatform::Ios => {
-            "every pairing forgotten: each phone and computer must pair again, and all but an \
-             iPhone or iPad must first forget the device in Bluetooth settings"
+            "the device forgot every pairing: pair each phone and computer again, and on all but \
+             an iPhone or iPad first forget the device in Bluetooth settings"
         }
     }
 }
@@ -1178,7 +1179,7 @@ pub const FORGOT: &str = "forget the device in Bluetooth settings, then pair aga
 /// Why [`FORGOT`] is the fix.
 #[must_use]
 pub fn forgot_detail(host: Host) -> String {
-    format!("the device no longer has a pairing with this {}", host.noun())
+    format!("the device forgot this {}", host.noun())
 }
 
 /// What [`forgot`] adds: on Android why, and on iOS the fix.
@@ -1207,7 +1208,7 @@ pub const NOT_LISTED: &str = "if your device isn't listed, power-cycle it";
 /// pairing request nobody asked for.
 #[must_use]
 pub fn phone_forgot(host: Host) -> String {
-    format!("this {} no longer has a pairing with the device", host.noun())
+    format!("this {} forgot the device", host.noun())
 }
 
 /// How to pair again after [`phone_forgot`]. The problem's TRY AGAIN button pairs, but the device
@@ -1313,14 +1314,14 @@ pub fn uptime(ms: u32) -> String {
 /// The uptime line before the device's first `Status`, or with the link down.
 pub const UPTIME_UNKNOWN: &str = "uptime unknown";
 
-/// The bonds the device holds, of the most it keeps: `bonds 2 of 4`.
+/// The bonds the device holds, of the most it keeps: `2 of 4 pairings used`.
 #[must_use]
 pub fn bonds(held: u8) -> String {
-    format!("bonds {held} of {MAX_BONDS}")
+    format!("{held} of {MAX_BONDS} pairings used")
 }
 
 /// The bonds line before the device's first `Status`, or with the link down.
-pub const BONDS_UNKNOWN: &str = "bonds unknown";
+pub const BONDS_UNKNOWN: &str = "pairings unknown";
 
 /// A die temperature: `47 °C`, `117 °F`.
 #[must_use]
@@ -1931,7 +1932,7 @@ mod tests {
                 DisconnectCause::StaleBond,
                 "forget the device in Bluetooth settings, then pair again",
             ),
-            (DisconnectCause::NoBond, "this phone no longer has a pairing with the device"),
+            (DisconnectCause::NoBond, "this phone forgot the device"),
             (DisconnectCause::PairingNotAccepted, "the pairing request was not accepted"),
             (DisconnectCause::AwaitingPairing, "accept the pairing request on this phone"),
             (DisconnectCause::AwaitingReady, "waiting for the device to answer"),
@@ -2402,13 +2403,27 @@ mod tests {
 
     #[test]
     fn wording_exempts_iphones_from_settings_when_pairings_are_forgotten_over_simulator_on_ios() {
-        let exempt = "all but an iPhone or iPad must first forget the device in Bluetooth settings";
-        let follows = forget_follows(LinkOver::Simulated, Host::IPHONE);
-        assert!(follows[0].contains(exempt), "{follows:?}");
+        for over in [LinkOver::Simulated, LinkOver::Usb] {
+            assert_eq!(
+                forget_follows(over, Host::IPHONE),
+                ["you must pair every phone and computer with this device again, this iPhone \
+                  included. on all but an iPhone or iPad, first forget the device in Bluetooth \
+                  settings."]
+            );
+        }
         let notice = forgotten_all(Host::IPHONE);
-        assert!(notice.contains(exempt), "{notice}");
+        assert_eq!(
+            notice,
+            "the device forgot every pairing: pair each phone and computer again, and on all but \
+             an iPhone or iPad first forget the device in Bluetooth settings"
+        );
         assert_eq!(jargon_in(notice), None);
-        assert_eq!(forgotten_all(Host::ANDROID_PHONE), FORGOTTEN_ALL);
+        let android = forgotten_all(Host::ANDROID_PHONE);
+        assert_eq!(
+            android,
+            "the device forgot every pairing: each phone and computer must forget the device in its \
+             Bluetooth settings and pair again"
+        );
     }
 
     #[test]
@@ -2417,10 +2432,10 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "this iPhone's link will end. to reconnect, tap TRY AGAIN and pick the device \
-                 again.",
-                "every other phone and computer must pair again too. all but an iPhone or iPad \
-                 must first forget the device in Bluetooth settings.",
+                "the device will disconnect this iPhone. to reconnect, tap TRY AGAIN and pick the \
+                 device again.",
+                "you must also pair every other phone and computer again. on all but an iPhone or \
+                 iPad, first forget the device in Bluetooth settings.",
             ]
         );
         for line in lines {
@@ -2475,8 +2490,8 @@ mod tests {
             (may_have_refused(ipad), "the device may have refused this iPad"),
             (accept_pairing(ipad), "accept the pairing request on this iPad"),
             (radio_failed(ipad), "Bluetooth is not responding on this iPad"),
-            (phone_forgot(ipad), "this iPad no longer has a pairing with the device"),
-            (forgot_detail(ipad), "the device no longer has a pairing with this iPad"),
+            (phone_forgot(ipad), "this iPad forgot the device"),
+            (forgot_detail(ipad), "the device forgot this iPad"),
             (feed_loss(FeedLoss::Disabled, ipad), "the iPad's location is off"),
             (feed_loss(FeedLoss::Unavailable, ipad), "the iPad cannot find its location"),
             (

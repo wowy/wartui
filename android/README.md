@@ -302,10 +302,10 @@ capture, shared, saved and uploaded as any other is.
 
 Wartui never pairs on a connect it makes by itself: its connect at launch, or a reconnect after the
 link drops. Only tapping a device, or TRY AGAIN, may bring up a pairing request. If the device is
-forgotten in Android's Bluetooth settings, the link ends, and the Device tab says this phone no
-longer has a pairing with the device. The device takes a new pairing only inside its pairing
-window: power-cycle it and tap TRY AGAIN within 2 minutes, or open its pairing window first from a
-phone or computer on its DATA port.
+forgotten in Android's Bluetooth settings, the link ends, and the Device tab says
+`this phone forgot the device`. The device takes a new pairing only inside its pairing window:
+power-cycle it and tap TRY AGAIN within 2 minutes, or open its pairing window first from a phone or
+computer on its DATA port.
 
 When a connection fails, the `not connected` box says why
 ([§ "Over USB"](#over-usb) has a USB connection's own lines):
@@ -325,7 +325,7 @@ When a connection fails, the `not connected` box says why
 | `the device refused this phone` | Power-cycle the device and connect within 2 minutes, or open its pairing window from a phone or computer on its DATA port. If this phone was paired before, forget the device in BLUETOOTH SETTINGS first. |
 | `the device may have refused this phone` | Come closer, then do as for `the device refused this phone`. The link dropped as the phone paired: a device outside its pairing window does that, and so does a loss of range. |
 | `forget the device in Bluetooth settings, then pair again` | The device has no pairing with this phone: forget it in BLUETOOTH SETTINGS, then pair again. |
-| `this phone no longer has a pairing with the device` | Power-cycle the device and tap TRY AGAIN within 2 minutes, then accept the pairing request, or open its pairing window first from a phone or computer on its DATA port. |
+| `this phone forgot the device` | Power-cycle the device and tap TRY AGAIN within 2 minutes, then accept the pairing request, or open its pairing window first from a phone or computer on its DATA port. |
 | `the link closed` | TRY AGAIN |
 | `the device runs firmware …, and this app …` | When the device is the older end, tap UPDATE ([§ "Updating the device"](#updating-the-device)). Otherwise, update the app. |
 | `the Bluetooth connection to XX:YY dropped before the device answered`, or `XX:YY connected over Bluetooth but did not answer` | TRY AGAIN. If it repeats, power-cycle the device. |
@@ -348,8 +348,8 @@ capture or update runs and the link is up.
   device in Bluetooth settings, then pair again` with BLUETOOTH SETTINGS. Forget the device there,
   then on the Device tab tap FIND DEVICES and the device, and accept the pairing request. Wartui
   cannot remove Android's pairing itself.
-- **Over USB**, the link stays, and the card's bonds read 0. Wartui then does not connect over
-  Bluetooth at launch until this phone pairs again.
+- **Over USB**, the link stays, and the card reads `0 of 4 pairings used`. Wartui then
+  does not connect over Bluetooth at launch until this phone pairs again.
 
 Every other phone and computer must forget the device in its own Bluetooth settings and pair again
 inside the pairing window. With no pairing kept, the window stays open until one pairs.

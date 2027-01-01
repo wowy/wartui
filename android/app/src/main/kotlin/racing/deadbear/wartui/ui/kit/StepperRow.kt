@@ -126,7 +126,7 @@ private fun StepperRowPreview() {
             value = "on",
             onDecrease = {},
             onIncrease = {},
-            note = "open to any phone in range",
+            note = "any phone in range can connect",
         )
     }
 }

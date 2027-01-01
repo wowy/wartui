@@ -20,7 +20,7 @@ use crate::model::{TextLine, Tone};
 use crate::settings::{Device, KeyName};
 
 /// The wardrive esp row's note while it is on.
-pub const WARDRIVE_ESP_OPEN: &str = "open to any phone in range";
+pub const WARDRIVE_ESP_OPEN: &str = "any phone in range can connect";
 
 /// The notice when the format's confirm was replaced or dropped before its yes.
 pub const FORMAT_STALE: &str = "SD card not formatted: that confirm has closed";
@@ -115,7 +115,7 @@ pub fn applied(edit: &SettingsEdit, applied: &Applied) -> TextLine {
     }
     if let Some(on) = edit.wardrive_esp {
         text.push_str(if on {
-            "; wardrive esp on sent to the device, open to any phone in range"
+            "; wardrive esp on sent to the device, any phone in range can connect"
         } else {
             "; wardrive esp off sent to the device"
         });
@@ -251,8 +251,10 @@ fn fault_text(fault: Fault) -> String {
 #[must_use]
 pub(crate) fn dropped(device: Device, rows: bool, format: bool) -> Option<String> {
     let what = match (rows, format) {
-        (true, true) => "unsaved device settings were discarded and SD card not formatted",
-        (true, false) => "unsaved device settings were discarded",
+        (true, true) => {
+            "wartui discarded the unsaved device settings and did not format the SD card"
+        }
+        (true, false) => "wartui discarded the unsaved device settings",
         (false, true) => "SD card not formatted",
         (false, false) => return None,
     };
@@ -315,6 +317,16 @@ mod tests {
             Applied { remember: None, wait_for_fix_moved: true, saved: Err(SaveError::Nowhere) };
         let said = "settings applied; not saved";
         assert_eq!(super::applied(&edit, &applied), TextLine::new(said, Tone::Warning));
+    }
+
+    #[test]
+    fn applied_says_any_phone_can_connect_when_wardrive_esp_turns_on() {
+        let edit = SettingsEdit { wardrive_esp: Some(true), ..SettingsEdit::default() };
+        let applied =
+            Applied { remember: None, wait_for_fix_moved: false, saved: Ok("x".to_owned()) };
+        let said = "settings applied; wardrive esp on sent to the device, any phone in range can \
+                    connect; saved";
+        assert_eq!(super::applied(&edit, &applied), TextLine::new(said, Tone::Ok));
     }
 
     #[test]

@@ -773,8 +773,8 @@ pub struct BridgeCard {
     pub fan: Option<TextLine>,
     /// The SD card: `SD 29.7 GB, 29.6 GB free`.
     pub sd: Option<TextLine>,
-    /// The bonds the device holds, of the most it keeps: `bonds 2 of 4`. A new one past the most
-    /// evicts the oldest. `bonds unknown` before the first status or with the link down.
+    /// The bonds the device holds, of the most it keeps: `2 of 4 pairings used`. A new one past the most
+    /// evicts the oldest. `pairings unknown` before the first status or with the link down.
     pub bonds: TextLine,
     /// Whether a phone that holds no bond may pair, counted down each second.
     pub pairing: PairingShown,
@@ -1751,7 +1751,7 @@ pub struct RowCard {
     pub can_step_down: bool,
     /// A step up changes it.
     pub can_step_up: bool,
-    /// What its staged value means: wardrive esp on is `open to any phone in range`.
+    /// What its staged value means: wardrive esp on is `any phone in range can connect`.
     pub note: Option<TextLine>,
 }
 

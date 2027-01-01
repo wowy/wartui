@@ -174,7 +174,7 @@ pub struct RowCard {
     pub can_step_down: bool,
     /// A step up changes it.
     pub can_step_up: bool,
-    /// What its staged value means: wardrive esp on is `open to any phone in range`.
+    /// What its staged value means: wardrive esp on is `any phone in range can connect`.
     pub note: Option<TextLine>,
 }
 
@@ -1788,8 +1788,8 @@ mod tests {
         assert_eq!(
             notice.map(|line| line.text).as_deref(),
             Some(
-                "unsaved device settings were discarded and SD card not formatted: the device \
-                 disconnected"
+                "wartui discarded the unsaved device settings and did not format the SD card: the \
+                 device disconnected"
             )
         );
     }

@@ -287,8 +287,8 @@ pub struct BridgeCard {
     pub fan: Option<TextLine>,
     /// The SD card: `SD 29.7 GB, 29.6 GB free`.
     pub sd: Option<TextLine>,
-    /// The bonds the device holds, of the most it keeps: `bonds 2 of 4`. A new one past the most
-    /// evicts the oldest. `bonds unknown` before the first status or with the link down.
+    /// The bonds the device holds, of the most it keeps: `2 of 4 pairings used`. A new one past the most
+    /// evicts the oldest. `pairings unknown` before the first status or with the link down.
     pub bonds: TextLine,
     /// Whether a phone that holds no bond may pair, counted down each second.
     pub pairing: PairingShown,
@@ -1251,22 +1251,22 @@ mod tests {
         assert_eq!(card.link.text, "bluetooth");
         assert_eq!(card.firmware.text, "firmware 0.7.0");
         assert_eq!(card.uptime.text, "up 2 h 14 min");
-        assert_eq!(card.bonds, TextLine::new("bonds 1 of 4", Tone::Text));
+        assert_eq!(card.bonds, TextLine::new("1 of 4 pairings used", Tone::Text));
     }
 
     #[test]
-    fn device_card_says_bonds_unknown_when_link_is_down() {
+    fn device_card_says_pairings_unknown_when_link_is_down() {
         let view = dropped(DisconnectCause::Other);
         let card = shown(Stage::Idle, &view, None).bridge.expect("a device card");
-        assert_eq!(card.bonds, TextLine::new("bonds unknown", Tone::Hint));
+        assert_eq!(card.bonds, TextLine::new("pairings unknown", Tone::Hint));
     }
 
     #[test]
-    fn device_card_says_bonds_unknown_when_no_status_has_come() {
+    fn device_card_says_pairings_unknown_when_no_status_has_come() {
         let mut snapshot = snapshot(NodeBoard::Carrier14, &[]);
         snapshot.bridge_status = None;
         let card = shown(Stage::Idle, &view(&snapshot), None).bridge.expect("a device card");
-        assert_eq!(card.bonds, TextLine::new("bonds unknown", Tone::Hint));
+        assert_eq!(card.bonds, TextLine::new("pairings unknown", Tone::Hint));
     }
 
     #[test]
@@ -1275,7 +1275,7 @@ mod tests {
         let status = snapshot.bridge_status.as_mut().expect("a status");
         status.bluetooth.bonds = 0;
         let card = shown(Stage::Idle, &view(&snapshot), None).bridge.expect("a device card");
-        assert_eq!(card.bonds, TextLine::new("bonds 0 of 4", Tone::Text));
+        assert_eq!(card.bonds, TextLine::new("0 of 4 pairings used", Tone::Text));
     }
 
     /// `DEVICE` announced, its link down as `cause` says, and rows lost beside it.
@@ -1469,8 +1469,8 @@ mod tests {
         let none = down(poison, DisconnectCause::NoBond);
         let refused = down(poison, DisconnectCause::NotBonded);
         let cases = |noun: &str| {
-            let dropped = format!("the device no longer has a pairing with this {noun}");
-            let forgot = format!("this {noun} no longer has a pairing with the device");
+            let dropped = format!("the device forgot this {noun}");
+            let forgot = format!("this {noun} forgot the device");
             let all = "the device forgot every pairing: tap TRY AGAIN to pair again";
             [
                 (Cause::NotReady(&stale), dropped.clone(), CYCLE),

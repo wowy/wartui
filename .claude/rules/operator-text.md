@@ -34,6 +34,9 @@ an operator reads: "the device", the ports' labels, no chip names.
   the device is powered and in range`. It gives a remedy only when one is known, and only one the
   front end has: a phone has no `sudo`, no `--device` and no `wartui` command
   (`reasons::desktop_words_in`).
+- **A line says who does what, in the active voice.** `the device forgot this iPhone`, not `the
+  pairing was lost`. A short state or label may stay (`not connected`), and so may a line whose
+  actor wartui does not know.
 - **A guess says "may".** `the device may have refused this phone` is read from timing or from the
   OS's account; `the device refused this phone` is the device's own answer. A line states a cause
   only when the code knows it.

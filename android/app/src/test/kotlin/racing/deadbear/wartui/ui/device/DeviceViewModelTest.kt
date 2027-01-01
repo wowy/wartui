@@ -516,7 +516,7 @@ class DeviceViewModelTest {
                     canFormatSd = false,
                     formatConfirm = null,
                     dirty = false,
-                    bonds = TextLine("bonds 1 of 4", Tone.TEXT),
+                    bonds = TextLine("1 of 4 pairings used", Tone.TEXT),
                     pairing = PairingShown.Closed,
                     lock = null,
                     pairingOffered = true,
@@ -527,9 +527,9 @@ class DeviceViewModelTest {
         }
 
     @Test
-    fun `device view model shows bonds unknown in settings when card has no count`() =
+    fun `device view model shows pairings unknown in settings when card has no count`() =
         runTest(dispatcher) {
-            val unknown = TextLine("bonds unknown", Tone.HINT)
+            val unknown = TextLine("pairings unknown", Tone.HINT)
             val device = viewModel(connected(deviceModel(bridge = bridgeCard(bonds = unknown))))
 
             assertEquals(unknown, settingsOf(device)?.bonds)

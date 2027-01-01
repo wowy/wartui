@@ -766,7 +766,7 @@ private val SampleCard =
         temperature = line("41 °C"),
         fan = line("fan 40%, 3,200 rpm"),
         sd = line("SD 29.7 GB, 29.6 GB free"),
-        bonds = line("bonds 2 of 4"),
+        bonds = line("2 of 4 pairings used"),
         pairing = PairingShown.Closed,
         pairingLock = null,
         pairingOffered = true,
@@ -782,7 +782,7 @@ private val SampleLinkDownCard =
         temperature = null,
         fan = null,
         sd = null,
-        bonds = line("bonds unknown", CoreTone.HINT),
+        bonds = line("pairings unknown", CoreTone.HINT),
         pairingLock = line("link down", CoreTone.HINT),
     )
 
@@ -1073,7 +1073,7 @@ private fun DeviceForgetInSystemSettingsPreview() {
         findingProblem(
             Remedy.FORGET_IN_SYSTEM_SETTINGS,
             "forget the device in Bluetooth settings, then pair again",
-            "the device no longer has a pairing with this phone",
+            "the device forgot this phone",
         ),
     )
 }
@@ -1085,7 +1085,7 @@ private fun DevicePhoneForgotPairingPreview() {
     RemedyPreview(
         findingProblem(
             Remedy.RETRY,
-            "this phone no longer has a pairing with the device",
+            "this phone forgot the device",
             "power-cycle the device, then tap TRY AGAIN within 2 minutes and accept the pairing request, " +
                 "or open its pairing window first from a phone or computer on its DATA port",
         ),

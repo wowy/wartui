@@ -266,7 +266,7 @@ val forgetConfirmOverBluetooth: List<TextLine> =
 
 /** A device's card, its link up, its pairing closed and FORGET ALL PAIRINGS unlocked. */
 fun bridgeCard(
-    bonds: TextLine = TextLine("bonds 1 of 4", Tone.TEXT),
+    bonds: TextLine = TextLine("1 of 4 pairings used", Tone.TEXT),
     pairing: PairingShown = PairingShown.Closed,
     pairingLock: TextLine? = null,
     pairingOffered: Boolean = true,
