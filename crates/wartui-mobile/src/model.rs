@@ -79,7 +79,8 @@ pub struct LinkModel {
     pub kind: Option<LinkOver>,
     /// The bridge has announced itself and the link is up.
     pub up: bool,
-    /// The header's line: `BT 96:C4 up`, `link down: device out of range`, `no device`.
+    /// The header's line: `BT 96:C4 up`, or `96:C4 up` on iOS, `link down: device out of range`,
+    /// `no device`.
     pub line: TextLine,
 }
 

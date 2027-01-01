@@ -1288,6 +1288,20 @@ mod tests {
     }
 
     #[test]
+    fn link_line_names_bluetooth_when_up_on_android_alone() {
+        let view = view(&snapshot(NodeBoard::Carrier14, &[]));
+        let tail = &view.bridge.as_ref().expect("a device").mac_tail;
+        for (host, line) in [
+            (Host::ANDROID_PHONE, format!("BT {tail} up")),
+            (Host::IPHONE, format!("{tail} up")),
+            (Host::IPAD, format!("{tail} up")),
+        ] {
+            let header = wording::link_line(Some(LinkOver::Bluetooth), Some(&view), None, host);
+            assert_eq!(header, TextLine::new(line, Tone::Ok), "{host:?}");
+        }
+    }
+
+    #[test]
     fn device_model_leaves_why_the_link_is_down_to_the_header_when_a_fault_names_it() {
         let view = dropped(DisconnectCause::StaleBond);
         let why = wording::fault(&view.faults[0], Host::ANDROID_PHONE);

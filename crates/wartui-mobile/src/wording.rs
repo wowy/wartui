@@ -793,10 +793,11 @@ pub fn nodes_line(ok: u32, total: u32, others: &[(String, NodeStatus)]) -> Strin
     line
 }
 
-/// The header's link line: `BT 96:C4 up`, `SIM up`, `no device`, or `link down: {why}`. Until a
-/// view arrives it is `waiting`, the wait's last notice, else [`CONNECTING`]. It names no failure
-/// then: the Device tab's problem does. With the link down it says what [`in_header`] picks, which
-/// the tabs' lists leave out.
+/// The header's link line: `BT 96:C4 up`, `SIM up`, `no device`, or `link down: {why}`. On iOS it
+/// is `96:C4 up`, since Bluetooth is the one link to a device there. Until a view arrives it is
+/// `waiting`, the wait's last notice, else [`CONNECTING`]. It names no failure then: the Device
+/// tab's problem does. With the link down it says what [`in_header`] picks, which the tabs' lists
+/// leave out.
 #[must_use]
 pub fn link_line(
     over: Option<LinkOver>,
@@ -812,6 +813,10 @@ pub fn link_line(
         let tail = view.bridge.as_ref().map(|bridge| format!(" {}", bridge.mac_tail));
         let tail = tail.as_deref().unwrap_or_default();
         let line = match over {
+            LinkOver::Bluetooth if host.platform == HostPlatform::Ios => {
+                let tail = view.bridge.as_ref().map_or("device", |bridge| &bridge.mac_tail);
+                format!("{tail} up")
+            }
             LinkOver::Bluetooth => format!("BT{tail} up"),
             LinkOver::Usb => format!("USB{tail} up"),
             LinkOver::Simulated => "SIM up".to_owned(),
