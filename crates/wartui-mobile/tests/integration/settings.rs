@@ -3,7 +3,7 @@
 //! the SD card's format, and the form across the device arriving and going.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::sync::watch;
@@ -15,9 +15,11 @@ use wartui_mobile::{
     App, AppModel, Confirm, DeviceIntent, Intent, KeyName, RowCard, ScanIntent, SettingsIntent,
     Stage, TextLine, Tone,
 };
+use wartui_proto::link::HostToBridge;
 
 use crate::common::{
-    announced_on, deps, deps_kept, excluding, fleet, list_lost, new_list, relayed, until, with_key,
+    announced_on, deps, deps_kept, excluding, fleet, list_lost, new_list, relayed, relayed_noting,
+    until, with_key,
 };
 
 /// A WDGWars key, never to be printed.
@@ -124,6 +126,124 @@ async fn app_applies_fan_when_capturing() {
     assert_eq!(applied.stage, Stage::Scanning);
     assert!(notice(&applied).contains(&format!("fan {wanted}")), "{:?}", applied.notice);
     app.shutdown().await;
+}
+
+/// An app over a link a test drops, and what it saved and sent.
+struct Droppable {
+    app: App,
+    phone: Arc<PhoneStore>,
+    /// Drops the link at `true`, and restores it at `false`.
+    down: watch::Sender<bool>,
+    sent: Arc<Mutex<Vec<HostToBridge>>>,
+}
+
+impl Droppable {
+    /// Idle over the simulated fleet, its settings kept in `dir`.
+    async fn idle(dir: &Path) -> Self {
+        let phone = PhoneStore::empty();
+        let (down, link_down) = watch::channel(false);
+        let sent = Arc::<Mutex<Vec<HostToBridge>>>::default();
+        let noted = sent.clone();
+        let app = App::start_with_simulator(deps_kept(dir, &phone), move |nodes| {
+            Ok(relayed_noting(nodes, link_down.clone(), noted.clone()))
+        });
+        idle(&app).await;
+        Self { app, phone, down, sent }
+    }
+
+    /// Stage a step of the pool, drop the link, and return the pool staged.
+    async fn stage_pool_and_drop(&self) -> String {
+        self.app.send(step(Row::Pool, 1)).expect("the app takes it");
+        let staged = until(&self.app, |model| model.settings.dirty).await.value;
+        self.down.send_replace(true);
+        let dropped = until(&self.app, |model| !model.link.up).await.value;
+        assert!(dropped.settings.dirty, "a dropped link keeps what is staged");
+        value(&staged, Row::Pool)
+    }
+
+    /// How many pools the app gave the link.
+    fn pools_sent(&self) -> usize {
+        let sent = self.sent.lock().expect("the commands sent");
+        sent.iter().filter(|command| matches!(command, HostToBridge::SetPool { .. })).count()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_applies_nothing_and_keeps_pool_staged_when_link_is_down() {
+    for capturing in [false, true] {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let held = Droppable::idle(dir.path()).await;
+        if capturing {
+            held.app
+                .send(Intent::Scan(ScanIntent::Start { bluetooth: false, utc_offset_s: 0 }))
+                .expect("the app takes it");
+            until(&held.app, |model| model.stage == Stage::Scanning && open(model, Row::Pool))
+                .await;
+        }
+        let wanted = held.stage_pool_and_drop().await;
+        let written = held.phone.writes();
+
+        held.app.send(settings(SettingsIntent::Apply)).expect("the app takes it");
+
+        let refused = until(&held.app, |model| model.notice.is_some()).await.value;
+        assert_eq!(
+            refused.notice.as_ref().map(|said| &said.line),
+            Some(&warning(words::NOT_APPLIED))
+        );
+        assert!(refused.settings.dirty, "it stays staged");
+        assert_eq!(value(&refused, Row::Pool), wanted);
+        assert_eq!(held.phone.writes(), written, "nothing saved");
+        // Nothing waited for the link either.
+        held.down.send_replace(false);
+        until(&held.app, |model| model.link.up).await;
+        tokio::time::sleep(HOLD_PAST).await;
+        let back = held.app.model().value;
+        assert!(back.settings.dirty, "the link's return keeps it staged");
+        assert_eq!(value(&back, Row::Pool), wanted);
+        assert_eq!(held.pools_sent(), 0);
+        held.app.shutdown().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_applies_staged_pool_when_link_is_back() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let held = Droppable::idle(dir.path()).await;
+    let wanted = held.stage_pool_and_drop().await;
+    held.app.send(settings(SettingsIntent::Apply)).expect("the app takes it");
+    until(&held.app, |model| notice(model) == words::NOT_APPLIED).await;
+    held.down.send_replace(false);
+    until(&held.app, |model| model.link.up).await;
+
+    held.app.send(settings(SettingsIntent::Apply)).expect("the app takes it");
+
+    let applied = until(&held.app, |model| !model.settings.dirty).await.value;
+    assert!(notice(&applied).contains("sent to the device"), "{:?}", applied.notice);
+    // Past the hold, the row shows what the device reports.
+    tokio::time::sleep(HOLD_PAST).await;
+    assert_eq!(value(&held.app.model().value, Row::Pool), wanted, "the device holds it");
+    assert_eq!(held.pools_sent(), 1);
+    held.app.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn app_discards_staged_pool_when_link_is_down() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let held = Droppable::idle(dir.path()).await;
+    let before = value(&held.app.model().value, Row::Pool);
+    let wanted = held.stage_pool_and_drop().await;
+    assert_ne!(wanted, before);
+
+    held.app.send(settings(SettingsIntent::Discard)).expect("the app takes it");
+
+    let discarded = until(&held.app, |model| !model.settings.dirty).await.value;
+    assert!(!discarded.link.up);
+    held.down.send_replace(false);
+    let back = until(&held.app, |model| model.link.up && open(model, Row::Pool)).await.value;
+    assert_eq!(value(&back, Row::Pool), before);
+    assert!(!back.settings.dirty);
+    assert_eq!(held.pools_sent(), 0);
+    held.app.shutdown().await;
 }
 
 /// Whether `phone` holds wait for gps off.
@@ -479,7 +599,7 @@ async fn app_drops_staged_bridge_rows_when_bridge_is_lost() {
 
     app.send(Intent::Device(DeviceIntent::Disconnect)).expect("the app takes it");
 
-    let dropped = "unsaved device settings were discarded: the device disconnected";
+    let dropped = "wartui discarded the unsaved device settings: the device disconnected";
     let gone =
         until(&app, |model| model.stage == Stage::NoBridge && notice(model) == dropped).await.value;
     let pool = card(&gone, Row::Pool).expect("the pool row");

@@ -98,11 +98,13 @@
 //!
 //! **With a picker, `nearby` holds the devices already set up whenever none is connected.** The
 //! OS's picker leaves those out, so the list is how the operator reaches one. The core asks the OS
-//! for them as a pick closes, at a start whose launch connects nothing, and each time the flow
-//! comes to `NoBridge` with nothing held (`Core::list_set_up`), so the device last connected is the
-//! one marked. The last two run on the job channel and are no search: they hold nothing, connect
+//! for them as a pick closes, at a start whose launch connects nothing, each time the flow comes to
+//! `NoBridge` with nothing held (`Core::list_set_up`), so the device last connected is the one
+//! marked, and when the OS says they changed, as when the operator forgets one in the phone's
+//! settings. All but the pick's run on the job channel and are no search: they hold nothing, connect
 //! nothing, and leave `searching`, `searched` and the problem alone. A list that arrives once a
-//! connect or a pick has begun is dropped, since a pick's own is newer.
+//! connect or a pick has begun is dropped, since a pick's own is newer. A change while a device is
+//! connected, being connected or searched for lists nothing: the end of each lists them again.
 //!
 //! **With a picker, the operator's Connect picks the device again once its pairing is gone.** No
 //! connect pairs there. So the core holds that device (`Core::unpaired`) from any cause that says
@@ -648,6 +650,7 @@ async fn run(
             () = expiry(tick) => {}
             () = expiry(core.overlay.wake_at()) => core.territory_due(),
             () = started(core.scans.as_deref()) => {}
+            () = devices_changed(core.picker.as_deref()) => core.list_set_up(),
         }
         core.locate_keep();
         core.look_at_view();
@@ -678,6 +681,14 @@ fn publish_changed(
 async fn started(scans: Option<&Budgeted>) {
     match scans {
         Some(scans) => scans.started().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Resolves once the OS adds or removes a device set up with the app, or never with no picker.
+async fn devices_changed(picker: Option<&dyn DevicePicker>) {
+    match picker {
+        Some(picker) => picker.changed().await,
         None => std::future::pending().await,
     }
 }
@@ -2810,11 +2821,18 @@ impl Core {
     }
 
     /// Put what is staged in force: through the watch's or the capture's controls, or saved with
-    /// no device. Between the two, nothing takes it and it stays staged.
+    /// no device. Between the two, and while the device's link is down, nothing takes it and it
+    /// stays staged (`crate::settings` `//!`).
     fn apply_settings(&mut self) {
         let live =
             self.commanded().map(|(controls, snapshots)| (controls, snapshots.borrow().clone()));
         let applying = match live {
+            // A device's link is down. A capture with no device has no `over`, and its link never
+            // reads as up.
+            Some((_, snapshot)) if self.over.is_some() && !snapshot.link_up => {
+                self.tab.clear_refusal();
+                Applying::Staged(TextLine::new(settings_words::NOT_APPLIED, Tone::Warning))
+            }
             Some((controls, snapshot)) => self.tab.apply_live(&controls, &snapshot, Instant::now()),
             None => {
                 self.tab.clear_refusal();

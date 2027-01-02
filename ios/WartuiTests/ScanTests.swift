@@ -90,7 +90,7 @@ struct SummaryRowTests {
     wifiSightings: 48_912, bluetooth: BluetoothTotals(unique: 318, sightings: 6204), sources: [])
 
   private func shown(_ summary: SummaryModel) -> [String] {
-    SummaryRow.rows(of: summary).map { "\($0.label): \($0.value)" }
+    ValueRow.rows(of: summary).map { "\($0.label): \($0.value)" }
   }
 
   @Test func `rows mark the unique counts alone as estimates`() {
@@ -99,7 +99,7 @@ struct SummaryRowTests {
         "2.4 GHz: ~412", "5 GHz: ~1,655", "time: 0:42:17", "Wi-Fi sightings: 48,912",
         "BLE sightings: 6,204", "file: example.db", "rows written: 55,116", "rows dropped: 2",
       ])
-    #expect(SummaryRow.rows(of: summary).first?.spoken == "about 412")
+    #expect(ValueRow.rows(of: summary).first?.spoken == "about 412")
   }
 
   @Test func `rows leave Bluetooth out when the capture scanned Wi-Fi alone`() {
@@ -116,8 +116,8 @@ struct SummaryRowTests {
     ]
 
     #expect(
-      SummaryRow.rows(of: summary).contains(
-        SummaryRow(label: "example", value: "0 sightings", tone: .warning)))
+      ValueRow.rows(of: summary).contains(
+        ValueRow(label: "example", value: "0 sightings", tone: .warning)))
   }
 }
 

@@ -10,7 +10,7 @@ nonisolated protocol AppLaunch: Sendable {
 }
 
 nonisolated extension HostForm {
-  /// The form the core's lines name: "iPad" on an iPad, "phone" on an iPhone.
+  /// The form the core's lines name: "iPad" on an iPad, "iPhone" on an iPhone.
   init(idiom: UIUserInterfaceIdiom) {
     self = idiom == .pad ? .tablet : .phone
   }

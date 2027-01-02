@@ -34,13 +34,16 @@ an operator reads: "the device", the ports' labels, no chip names.
   the device is powered and in range`. It gives a remedy only when one is known, and only one the
   front end has: a phone has no `sudo`, no `--device` and no `wartui` command
   (`reasons::desktop_words_in`).
+- **A line says who does what, in the active voice.** `the device forgot this iPhone`, not `the
+  pairing was lost`. A short state or label may stay (`not connected`), and so may a line whose
+  actor wartui does not know.
 - **A guess says "may".** `the device may have refused this phone` is read from timing or from the
   OS's account; `the device refused this phone` is the device's own answer. A line states a cause
   only when the code knows it.
 - **A phone app's line that names the thing the app runs on takes its noun from the host, and never
-  writes "phone".** An iPad runs the same core: `the device refused this iPad`. "Another phone or
-  computer" is other people's hardware, and stays. → `crates/wartui-mobile/src/host.rs`,
-  `Host::noun`
+  writes "phone".** The noun is `phone` or `tablet` on Android, and `iPhone` or `iPad` on iOS: `the
+  device refused this iPhone`. "Another phone or computer" is other people's hardware, and stays.
+  → `crates/wartui-mobile/src/host.rs`, `Host::noun`
 - **The error's text goes to the log, at `warn`, once, where the failure is reported.** `warn`
   because a log's default filter is `info`. Once, because a transport retries
   every few seconds: a failure that repeats with the same line and the same words is not logged

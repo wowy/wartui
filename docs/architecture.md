@@ -215,10 +215,10 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   the intents a tap sends, a model per tab, and `wording`, the phone's words for what the `View`
   carries, in the terminal's terms, each `match` naming every variant so a new fault fails to
   compile there until it is worded. `host` says what the app runs on, given at start, and a line that
-  names it takes its noun from there: phone, iPad or tablet. A failure is worded by what failed, and
-  no line shows a stack's own words: they go to the log where the failure is reported. It names no
-  UniFFI, which CI checks (`.github/workflows/wartui.yml`), so the binding stays the one crate that
-  does.
+  names it takes its noun from there: phone, iPhone, iPad or tablet. A failure is worded by what
+  failed, and no line shows a stack's own words: they go to the log where the failure is reported.
+  It names no UniFFI, which CI checks (`.github/workflows/wartui.yml`), so the binding stays the one
+  crate that does.
 - **`crates/wartui-desktop`** — what only a desktop does, under those seams:
   `serial::SerialPorts` (`pipe::Ports`) on `serialport`, `gps` (the puck reader thread and its
   search, which feed a core `Gps`, write nothing while searching and write the port they settle on
@@ -281,12 +281,13 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   and no exported function blocks on it. A call into the phone's code returns at once and fails as
   a value, so the phone's Bluetooth stack answers each request later, by its id (`src/radio.rs`,
   an adapter under `pipe::Radio`'s contract). A phone whose OS pairs in a picker of its own hands
-  that over with the radio, as a `PickerDriver`. `UsbPorts` (`src/usb.rs`) is the phone's USB port:
-  the phone hands it a descriptor, `wartui-usb`'s `FdPorts` drives the device behind it on Linux
-  and Android, and the app core opens it as a `pipe::Ports`. `smoke/run.sh` drives the app core
-  through the generated Kotlin and Swift: an update of a fleet behind from a release served on the
-  machine, a capture, its share as a CSV and its upload refused as test data, a connect over a
-  loopback radio, and, from Kotlin, settings whose excluded list cannot be read
+  that over with the radio, as a `PickerDriver`, and says when the devices set up there
+  change. `UsbPorts` (`src/usb.rs`) is the phone's USB port: the phone hands it a descriptor,
+  `wartui-usb`'s `FdPorts` drives the device behind it on Linux and Android, and the app core opens
+  it as a `pipe::Ports`. `smoke/run.sh` drives the app core through the generated Kotlin and
+  Swift: an update of a fleet behind from a release served on the machine, a capture, its share as
+  a CSV and its upload refused as test data, a connect over a loopback radio, and, from Kotlin,
+  settings whose excluded list cannot be read
   (`crates/wartui-ffi/README.md`). `package/build.sh` makes what an app depends on,
   an Android AAR (`:wartui-core`, in the Gradle project at the repository's `android/`) and the
   Swift package in `swift/` over an XCFramework, each with a test that runs on an emulator or a
@@ -513,10 +514,18 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   does so when disk space is very low, and never while an app is running. A share's and an upload's
   temporary files go in the system's temporary directory. The launch argument `-WartuiStore
   scratch`, in debug builds alone, gives the core directories, a defaults suite and a Keychain
-  service of that launch's own. `Shell/` holds the five tabs, Device, Scan, Map, Captures and Settings,
-  and `ActionScreen`, the frame of a tab with buttons. `Device/` holds the Device tab: `DeviceAction` names each phase's
-  buttons and the intent each sends, and the cards draw the paired devices, a connect under way, why
-  one failed, and the device. `Scan/` holds the Scan tab: `ScanAction` names each stage's
+  service of that launch's own. `Shell/` holds the five tabs, Device, Scan, Map, Captures and
+  Settings, `ActionScreen`, the frame of a screen with buttons, and `ValueRows`, a card's labeled
+  values. `Device/` holds the Device tab: `DeviceAction` names each phase's buttons and the intent
+  each sends, and the cards draw the paired devices, a connect under way, why one failed, the
+  device, its nodes and its GPS receiver. `CarrierPlace` puts each node in its slot, for this
+  tab's tiles and the Scan tab's pips. `SkyWatch` tells the core when the receiver's satellites
+  are on screen. `DeviceTab` puts the connected device's screen and a node's (`NodeScreen`) side by
+  side at a regular width, and pushes the node's over the device's at a compact one. `NodeChoice`
+  holds which node is open. The tab also presents `DeviceSettingsSheet`, a form of the device's
+  rows, its SD card and its pairings. `DeviceSettings.swift` picks and names those rows and says
+  which buttons the sheet's bar shows; the core holds what is staged. `DeviceOpening` is what a
+  fixture starts the tab with open. `Scan/` holds the Scan tab: `ScanAction` names each stage's
   buttons and the intent each sends, and the cards draw the binding's `ScanModel`. `Theme/` holds
   the look: the color, type and spacing tokens, the styles that put them on SwiftUI's own elements
   (the ground, glass cards, chips, the prompt line, the counts, the buttons) and the scanline
@@ -524,7 +533,8 @@ Every crate and firmware, module by module. AGENTS.md § "Architecture" has the 
   `ChannelBand` splits the binding's bars into runs, and `ChannelsCard` draws them as glowing bars
   or as 3D boxes, by a switch the card carries. `Gallery/`, in debug builds alone, holds a screen
   for each `Fixture`, opened by the launch argument `-WartuiFixture NAME`: the theme's gallery, and
-  over a fake core the tabs, each stage of a capture and an excluded list that could not be read.
+  over a fake core the tabs, the connected device with a node, its satellites or its settings open,
+  each stage of a capture and an excluded list that could not be read.
   `tools/ios/previews.sh` draws each as a PNG on three simulators. `Config/Wartui.xcconfig` holds
   the project's build settings, for every target and both configurations: iOS 27, Swift 6, and
   every warning an error. It includes `Signing.xcconfig`, which names no team and reads a

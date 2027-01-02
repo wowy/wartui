@@ -15,6 +15,10 @@ nonisolated enum Layout {
   /// Between a card's edge and its content.
   static let cardPadding: CGFloat = 20
 
+  /// The device's screen, where a node's card stands beside it. An iPad mini in portrait keeps as
+  /// much for the card.
+  static let deviceColumnWidth: CGFloat = 380
+
   /// A button's where the width is regular, at the default text size.
   static let actionWidth: CGFloat = 260
 }

@@ -137,9 +137,11 @@ nonisolated final class RecordingRadio: RadioProtocol {
     case heard(Heard)
     case notified(peer: String, Data)
     case dropped(peer: String, RadioError)
+    case devicesChanged
   }
 
   private let kept = Mutex<[Report]>([])
+  private let atChange = Mutex<(@Sendable () -> Void)?>(nil)
   private let given = AsyncStream.makeStream(of: Answer.self)
 
   /// Everything told so far, in order.
@@ -164,6 +166,9 @@ nonisolated final class RecordingRadio: RadioProtocol {
     return nil
   }
 
+  /// Has each change of the devices set up run `look` first, on the driver's queue.
+  func atChange(_ look: @escaping @Sendable () -> Void) { atChange.withLock { $0 = look } }
+
   func completed(request: UInt64, outcome: Completion) {
     keep(.completed(request, outcome))
     given.continuation.yield(Answer(request: request, outcome: outcome))
@@ -172,6 +177,11 @@ nonisolated final class RecordingRadio: RadioProtocol {
   func heard(device: Heard) { keep(.heard(device)) }
   func notified(peer: String, bytes: Data) { keep(.notified(peer: peer, bytes)) }
   func dropped(peer: String, error: RadioError) { keep(.dropped(peer: peer, error)) }
+
+  func devicesChanged() {
+    atChange.withLock { $0 }?()
+    keep(.devicesChanged)
+  }
 
   private func keep(_ report: Report) { kept.withLock { $0.append(report) } }
 }

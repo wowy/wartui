@@ -65,16 +65,20 @@
       model.scan.startLock = StartLock(wifi: lock, wifiBluetooth: lock)
     }
 
-    /// A connect that failed, on a device that lost its pairing.
-    static let problem = noDevice.with { model in
-      model.device.connect.problem = Problem(
-        line: TextLine(
-          text: "the device no longer has a pairing with this phone", tone: .fault),
-        detail: [
-          hint(
-            "power-cycle the device, then tap TRY AGAIN within 2 minutes to pair again")
-        ],
-        remedy: .retry, bridge: "44:C0", over: .bluetooth)
+    /// A connect that failed, on a device that forgot this iPhone.
+    static let problem = problem(on: .phone)
+
+    /// The same failure, worded for `form`.
+    static func problem(on form: HostForm) -> AppModel {
+      noDevice.with { model in
+        model.device.connect.problem = Problem(
+          line: TextLine(text: "the device forgot this \(noun(of: form))", tone: .fault),
+          detail: [
+            hint(
+              "power-cycle the device, then tap TRY AGAIN within 2 minutes to pair again")
+          ],
+          remedy: .retry, bridge: "44:C0", over: .bluetooth)
+      }
     }
 
     /// After a DISCONNECT that ended a capture, while the core says its file was saved.
@@ -90,9 +94,10 @@
       model.device.bridge = BridgeCard(
         name: text("device 44:C0"), link: ok("simulated"), firmware: text("firmware 0.7.0"),
         uptime: text("up 2 h 14 min"), temperature: text("41 °C"), fan: text("fan 40%, 3,200 rpm"),
-        sd: text("SD 29.7 GB, 29.6 GB free"), bonds: text("bonds 0 of 4"), pairing: .closed,
+        sd: text("SD 29.7 GB, 29.6 GB free"), bonds: text("0 of 4 pairings used"), pairing: .closed,
         pairingLock: nil, pairingOffered: true, forgetLock: nil, forgetConfirm: [])
       model.device.slots = 14
+      model.device.nodes = (0..<14).map { node(in: $0) }
       model.device.nodesLine = text("14 ok")
       model.scan.headline = text("idle - 14 of 14 nodes ready")
       model.scan.position = warning("pos none")
@@ -102,6 +107,70 @@
       model.scan.slots = 14
       model.scan.nodes = (0..<14).map { NodeMark(tile: $0, label: "N\($0 + 1)", tone: .ok) }
       model.scan.startLock = StartLock(wifi: nil, wifiBluetooth: nil)
+      model.settings.rows = [
+        row(.waitForFix, "on", group: .phone, kind: .switch(on: true)),
+        row(.rememberBridge, "on", group: .phone, kind: .switch(on: true)),
+        row(.pool, "US"), row(.planner, "weighted"),
+        row(.sparseNodes, "auto", canStepDown: false), row(.fan, "40%"),
+        row(
+          .wardriveEsp, "on", kind: .switch(on: true),
+          note: warning("any phone in range can connect")),
+        row(.sdLog, "on", kind: .switch(on: true)), row(.sdSpeed, "20 MHz"),
+        row(.gpsRate, "5 Hz", canStepUp: false),
+      ]
+      model.settings.bridgeTitle = text("device 44:C0")
+      model.settings.sd = text("SD 29.7 GB, 29.6 GB free")
+      model.settings.canFormatSd = true
+    }
+
+    /// A device over Bluetooth, one node stale and one place on the carrier empty, with a receiver.
+    static let connected = idle.with { model in
+      model.link = LinkModel(kind: .bluetooth, up: true, line: ok("44:C0 up"))
+      model.device.bridge?.link = ok("MTU 247")
+      model.device.bridge?.firmware = text("firmware 3.1.8")
+      model.device.bridge?.bonds = text("2 of 4 pairings used")
+      model.device.bridge?.pairingOffered = false
+      model.device.bridge?.forgetConfirm = forgetConfirm(on: .phone)
+      model.device.nodes.removeLast()
+      model.device.nodes[3].status = warning("stale")
+      model.device.nodes[3].tail = "57:84"
+      model.device.nodesLine = warning("12 ok, 1 stale")
+      model.device.receiver = ReceiverCard(
+        status: ok("3D fix (DGPS)"),
+        solution: ["9 satellites used", "12:34:56 UTC", "altitude 41 m", "speed 0 km/h"].map(text),
+        sky: [])
+    }
+
+    /// The same device as a run begins, when three of its nodes have reported and N4 has not.
+    static let joining = connected.with { model in
+      model.device.nodes.removeLast(model.device.nodes.count - 3)
+      model.device.nodesLine = text("3 ok")
+    }
+
+    /// Two runs that begin and go on, then the device going and coming back.
+    static let runsAndReturn = [joining, connected, joining, connected, noDevice, connected]
+
+    /// The same device with a faster fan staged.
+    static let settingsChanged = connected.with { model in
+      for index in model.settings.rows.indices where model.settings.rows[index].row == .fan {
+        model.settings.rows[index].value = text("60%")
+      }
+      model.settings.dirty = true
+    }
+
+    /// The same change, with what FORGET ALL PAIRINGS asks worded for `form`.
+    static func settingsChanged(on form: HostForm) -> AppModel {
+      settingsChanged.with { $0.device.bridge?.forgetConfirm = forgetConfirm(on: form) }
+    }
+
+    /// The same device while its satellites are on screen.
+    static let connectedSky = connected.with { model in
+      model.device.receiver?.sky = [
+        SkyRow(system: "GPS", prn: 5, snr: 41, used: true),
+        SkyRow(system: "GPS", prn: 12, snr: 38, used: true),
+        SkyRow(system: "Galileo", prn: 7, snr: 29, used: false),
+        SkyRow(system: "GLONASS", prn: 3, snr: nil, used: false),
+      ]
     }
 
     static let waiting = idle.with { model in
@@ -142,7 +211,7 @@
       model.scan.notes = [hint("storage 812 MB free: the capture stops at 256 MB")]
     }
 
-    /// A capture still open after the device lost this phone's pairing.
+    /// A capture still open after the device forgot this iPhone.
     static let runningLinkDown = runningWifi.with { model in
       model.link = LinkModel(
         kind: .bluetooth, up: false,
@@ -185,6 +254,43 @@
 
     /// The same list, over a device that could scan.
     static let idleListUnreadable = idle.with { $0.loseExcludedList() }
+
+    /// A node that is well, in the slot `tile`. On a full carrier a link's slot byte is its tile.
+    private static func node(in tile: UInt8) -> NodeCard {
+      NodeCard(
+        slot: tile, tile: tile, label: "N\(tile + 1)", status: ok("alive"), tail: "10:\(tile + 11)",
+        firmware: text("v0.14.2"), share: text("1-11,36-48"), sightings: 48_912, batchesLost: 0,
+        temperature: text("52 °C"), supply: nil, powerCycleLock: nil)
+    }
+
+    /// One of the settings, which steps both ways unless it is at an end.
+    private static func row(
+      _ row: SettingsRow, _ value: String, group: SettingsGroup = .bridge, kind: RowKind = .stepper,
+      canStepDown: Bool = true, canStepUp: Bool = true, note: TextLine? = nil
+    ) -> RowCard {
+      RowCard(
+        row: row, group: group, kind: kind, value: text(value), lock: nil, canStepDown: canStepDown,
+        canStepUp: canStepUp, note: note)
+    }
+
+    /// What the core calls the host it runs on.
+    private static func noun(of form: HostForm) -> String {
+      switch form {
+      case .phone: "iPhone"
+      case .tablet: "iPad"
+      }
+    }
+
+    /// What FORGET ALL PAIRINGS asks.
+    private static func forgetConfirm(on form: HostForm) -> [TextLine] {
+      [
+        "forget every pairing?",
+        "the device will disconnect this \(noun(of: form)). to reconnect, tap TRY AGAIN and pick "
+          + "the device again.",
+        "you must also pair every other phone and computer again. on all but an iPhone or iPad, "
+          + "first forget the device in Bluetooth settings.",
+      ].map(text)
+    }
 
     private static func text(_ text: String) -> TextLine { TextLine(text: text, tone: .text) }
     private static func hint(_ text: String) -> TextLine { TextLine(text: text, tone: .hint) }

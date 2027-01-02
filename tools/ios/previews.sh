@@ -2,7 +2,9 @@
 # Draw every fixture screen of the iOS app to a PNG, at the three widths a screen is designed at,
 # for review. The PNGs are not golden files and are not committed.
 #
-#   tools/ios/previews.sh [--app PATH] OUT_DIR
+#   tools/ios/previews.sh [--app PATH] OUT_DIR [FIXTURE...]
+#
+# With fixtures named it draws those alone. Each takes 10 seconds.
 #
 # Without `--app` it builds the Debug app for a simulator first, against the binding that
 # `crates/wartui-ffi/package/build.sh ios` places. With it, it draws the `Wartui.app` named, which
@@ -33,6 +35,12 @@ fixtures=(
   device-problem
   device-notice
   device-simulated
+  device-connected
+  device-sky
+  device-node
+  device-settings
+  device-settings-changed
+  device-settings-forget
   scan-idle
   scan-waiting
   scan-running
@@ -57,17 +65,22 @@ fail() {
   exit 1
 }
 
-usage="usage: tools/ios/previews.sh [--app PATH] OUT_DIR"
+usage="usage: tools/ios/previews.sh [--app PATH] OUT_DIR [FIXTURE...]"
 app=
 if [[ ${1:-} == --app ]]; then
   [[ $# -ge 2 ]] || fail "$usage"
   app=$2
   shift 2
 fi
-[[ $# -eq 1 && $1 != -* ]] || fail "$usage"
+[[ $# -ge 1 && $1 != -* ]] || fail "$usage"
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 mkdir -p "$1"
 out=$(cd "$1" && pwd)
+shift
+for name in "$@"; do
+  [[ " ${fixtures[*]} " == *" $name "* ]] || fail "no fixture $name"
+done
+if [[ $# -gt 0 ]]; then fixtures=("$@"); fi
 command -v jq > /dev/null || fail "no jq on PATH"
 
 work=$(mktemp -d)
@@ -113,24 +126,9 @@ fi
 # Read from the app, since a developer's `Local.xcconfig` may give it another.
 bundle=$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")
 
-for device in "${devices[@]}"; do
-  name=${device%%:*}
-  type=com.apple.CoreSimulator.SimDeviceType.${device#*:}
-  found=$(xcrun simctl list devices available -j | jq -r --arg runtime "$runtime" \
-    --arg name "wartui-previews-$name" \
-    '[.devices[$runtime][]? | select(.name == $name)] | first // empty | "\(.udid) \(.state)"')
-  if [[ -z $found ]]; then
-    found="$(xcrun simctl create "wartui-previews-$name" "$type" "$runtime") Shutdown"
-  fi
-  simulator=${found%% *}
-  if [[ ${found#* } != Booted ]]; then
-    booted+=("$simulator")
-    xcrun simctl bootstatus "$simulator" -b > /dev/null
-  fi
-
-  xcrun simctl status_bar "$simulator" override --time 9:41 --batteryState discharging \
-    --batteryLevel 100 --wifiBars 3 --cellularMode active --cellularBars 4
-  xcrun simctl install "$simulator" "$app"
+# Draw every fixture wanted on the simulator `$2`, into `$out/$1`.
+draw() {
+  local name=$1 simulator=$2 fixture png launched
   mkdir -p "$out/$name"
   for fixture in "${fixtures[@]}"; do
     png=$out/$name/$fixture.png
@@ -149,4 +147,36 @@ for device in "${devices[@]}"; do
   done
   xcrun simctl terminate "$simulator" "$bundle"
   xcrun simctl status_bar "$simulator" clear
+}
+
+simulators=()
+for device in "${devices[@]}"; do
+  name=${device%%:*}
+  type=com.apple.CoreSimulator.SimDeviceType.${device#*:}
+  found=$(xcrun simctl list devices available -j | jq -r --arg runtime "$runtime" \
+    --arg name "wartui-previews-$name" \
+    '[.devices[$runtime][]? | select(.name == $name)] | first // empty | "\(.udid) \(.state)"')
+  if [[ -z $found ]]; then
+    found="$(xcrun simctl create "wartui-previews-$name" "$type" "$runtime") Shutdown"
+  fi
+  simulator=${found%% *}
+  if [[ ${found#* } != Booted ]]; then
+    booted+=("$simulator")
+    xcrun simctl bootstatus "$simulator" -b > /dev/null
+  fi
+
+  xcrun simctl status_bar "$simulator" override --time 9:41 --batteryState discharging \
+    --batteryLevel 100 --wifiBars 3 --cellularMode active --cellularBars 4
+  xcrun simctl install "$simulator" "$app"
+  simulators+=("$name $simulator")
 done
+
+# At once, since each mostly waits, and only when all have booted, which would slow a first screen.
+drawing=()
+for entry in "${simulators[@]}"; do
+  draw "${entry% *}" "${entry#* }" &
+  drawing+=($!)
+done
+failed=0
+for job in "${drawing[@]}"; do wait "$job" || failed=1; done
+[[ $failed -eq 0 ]]

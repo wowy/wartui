@@ -25,7 +25,7 @@ crates/wartui-ffi/smoke/run.sh swift                       # the smoke program, 
 tools/ios/build-info.sh                                    # the version and commit the app says it is
 (cd ios && xcodebuild test -project Wartui.xcodeproj -scheme Wartui \
   -destination 'platform=iOS Simulator,name=NAME')         # the app, its unit tests and its UI tests
-tools/ios/previews.sh OUT_DIR                              # each fixture screen as a PNG, at three widths
+tools/ios/previews.sh OUT_DIR [FIXTURE...]                 # each fixture screen as a PNG, at three widths, or those named
 xcodebuild -downloadComponent MetalToolchain               # once per Xcode: the app's shader needs it
 
 git ls-files -co --exclude-standard '*.swift' | xargs swift format lint --strict   # the Swift's format
@@ -133,7 +133,8 @@ the project.
   `TabView` with `Tab` and `.sidebarAdaptable`, `List`, `Form`, `LabeledContent`, `Gauge`,
   `ContentUnavailableView`, sheets, alerts and confirmation dialogs, toolbars, `ShareLink`,
   MapKit's `Map` and Swift Charts. A custom component needs the plan to name it, with the native
-  options it ruled out.
+  options it ruled out. A `NavigationSplitView` does not go inside a tab beside a screen that is not
+  one, for the reason in `DeviceTab`'s doc comment (`ios/Wartui/Device/DeviceTab.swift`).
 - Follow Apple's Human Interface Guidelines:
   [Designing for iOS](https://developer.apple.com/design/human-interface-guidelines/designing-for-ios)
   and
@@ -154,10 +155,11 @@ the project.
   two tabs' screens. A tab with a screen of its own gets a folder.
 - **A fixture is a screen a debug build opens at launch**, by `-WartuiFixture NAME`
   (`ios/Wartui/Gallery/Fixture.swift`): the theme's gallery (`gallery-*`), each tab with no device
-  (`shell-*`), the Device tab's other states (`device-*`), each stage of a capture (`scan-*`), and
-  the excluded list that could not be read (`scan-list-unreadable`, `settings-*`). It draws canned models from a `FakeAppCore` and opens no store. With no
-  argument the app itself opens. A UI test names a fixture, or a scratch store, so it never reads
-  the simulator's stored settings.
+  (`shell-*`), the Device tab's other states, its open node, satellites and settings sheet among
+  them (`device-*`), each stage of a capture (`scan-*`), and the excluded list that could not be
+  read (`scan-list-unreadable`, `settings-*`). It draws canned models from a `FakeAppCore` and opens
+  no store. With no argument the app itself opens. A UI test names a fixture, or a scratch store, so
+  it never reads the simulator's stored settings.
 - **`-WartuiStore scratch` opens the app itself over files of that launch's own**, in the temporary
   directory, with a defaults suite and a Keychain service to match (`BindingLaunch.scratch`,
   `ios/Wartui/Core/AppLaunch.swift`). It is for a UI test over the real core, and only a debug
@@ -196,6 +198,10 @@ the project.
   keyboard and a pointer.
 - Accessibility is part of done: VoiceOver labels, the accessibility text sizes, 44-point
   targets, and Reduce Motion.
+- **An iPhone mini targets the normal text sizes.** The accessibility text sizes are built for and
+  checked on the iPhone 17 and the iPad mini, never at 375 pt. A layout that breaks only at an
+  accessibility size on a mini is not a fault: a plan asks for no work on it, a developer does
+  none, and a review finding on it is declined by this rule.
 - State uses Observation: `@Observable`, `@State`, `@Bindable` and `@Environment`. No
   `ObservableObject` or `@Published`.
 - Keep a view small, and do no work in `body`. A component gets a `#Preview`.
@@ -239,7 +245,7 @@ reaching Sketch, which side is the record, synthetic mock data and who writes. T
   note beside it.
 - **A screen whose layout changes there has two more iPad frames**: 1133 pt, an iPad mini's in
   landscape, and a compact iPad window, drawn 375 pt wide.
-- **The iPad frames show what iPadOS adds**: the sidebar the tabs adapt into, a split view where a
+- **The iPad frames show what iPadOS adds**: the sidebar the tabs adapt into, two columns where a
   list has a detail, and both orientations.
 - **The app icon** starts from Apple's
   [App Icon Template](https://sketch.com/s/a443d962-d989-4c5b-b1db-fb7fb3946995). The bear comes
@@ -265,7 +271,8 @@ reaching Sketch, which side is the record, synthetic mock data and who writes. T
   ends with "Failed to terminate". CI runs with screenshots (`.claude/rules/ci.md`).
 - A UI test asks `FixtureApp` whether an element appears, leaves or unlocks (`appears`, `leaves`,
   `unlocks`). It never calls `waitForExistence` or its siblings itself: each pauses about a second
-  before its first look.
+  before its first look. It opens a tab through `FixtureApp` too (`open(tab:)`), since iPadOS's
+  floating bar and its sidebar are no `TabBar` element.
 - Write a fake by hand, behind a protocol this project owns, at a boundary. Add no mocking
   library: Swift cannot make a conforming type at run time, so each one generates code and brings
   a dependency.

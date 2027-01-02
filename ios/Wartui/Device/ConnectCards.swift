@@ -7,7 +7,7 @@ struct PairedDevicesCard: View {
   let send: (DeviceIntent) -> Void
 
   var body: some View {
-    ConnectCard("paired devices") {
+    GroupBox("paired devices") {
       // The rows' own height spaces them.
       VStack(spacing: 0) {
         ForEach(connect.nearby, id: \.key) { device in
@@ -21,6 +21,7 @@ struct PairedDevicesCard: View {
       .buttonStyle(.borderless)
       .disabled(connect.isLocked)
     }
+    .groupBoxStyle(.glassCard)
   }
 }
 
@@ -64,7 +65,7 @@ struct ConnectingCard: View {
   let progress: [TextLine]
 
   var body: some View {
-    ConnectCard { ToneLines(lines: progress) }
+    GroupBox { ToneLines(lines: progress) }.groupBoxStyle(.glassCard)
   }
 }
 
@@ -74,21 +75,17 @@ struct ProblemCard: View {
   let isLocked: Bool
   let send: (DeviceIntent) -> Void
 
-  @Environment(\.horizontalSizeClass) private var sizeClass
-  /// How wide the button is where the width is regular. It grows with the text in it.
-  @ScaledMetric(relativeTo: .headline) private var actionWidth = Layout.actionWidth
-
   var body: some View {
-    ConnectCard("not connected") {
+    GroupBox("not connected") {
       ToneLines(lines: [problem.line] + problem.detail)
       if let retry = problem.retry {
         Button("TRY AGAIN") { send(retry) }
           .buttonStyle(.action(.start))
           .disabled(isLocked)
-          .frame(maxWidth: sizeClass == .regular ? actionWidth : .infinity)
-          .frame(maxWidth: .infinity, alignment: .trailing)
+          .cardAction()
       }
     }
+    .groupBoxStyle(.glassCard)
   }
 }
 
@@ -97,29 +94,6 @@ private struct ToneLines: View {
 
   var body: some View {
     ForEach(Array(lines.enumerated()), id: \.offset) { _, line in TonedText(line) }
-  }
-}
-
-/// A card with its content, under a title where it has one.
-private struct ConnectCard<Content: View>: View {
-  let title: LocalizedStringKey?
-  let content: Content
-
-  init(_ title: LocalizedStringKey? = nil, @ViewBuilder content: () -> Content) {
-    self.title = title
-    self.content = content()
-  }
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      if let title {
-        Text(title).foregroundStyle(.textSecondary).accessibilityAddTraits(.isHeader)
-      }
-      content
-    }
-    .padding(Layout.cardPadding)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .glassCard()
   }
 }
 

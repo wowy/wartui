@@ -7,14 +7,10 @@ nonisolated struct NodePip: Identifiable, Equatable, Sendable {
   let id: Int
   let tone: Tone?
 
-  /// A pip for each of the carrier's `slots`, each node in its own place. With no carrier there are
-  /// no places to leave empty, so each node has a pip, in the core's order.
+  /// A pip for each of the carrier's places, as `CarrierPlace` lays them out.
   static func row(slots: UInt8, nodes: [NodeMark]) -> [NodePip] {
-    if slots == 0 {
-      return nodes.enumerated().map { NodePip(id: $0.offset, tone: $0.element.tone) }
-    }
-    return (0..<slots).map { slot in
-      NodePip(id: Int(slot), tone: nodes.first { $0.tile == slot }?.tone)
+    CarrierPlace.row(slots: slots, nodes: nodes, tile: \.tile).map { place in
+      NodePip(id: place.id, tone: place.node?.tone)
     }
   }
 }

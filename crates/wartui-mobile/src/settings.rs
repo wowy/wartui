@@ -79,6 +79,12 @@
 //! everything staged. With no device, Apply saves through `Settings::save` and seeds the form from
 //! the saved settings.
 //!
+//! **While a device's link is down, Apply sends and saves nothing and leaves everything staged.**
+//! `Controls::apply` would take the edit all the same, and the Bluetooth transport drops what was
+//! queued before the device's next `Ready`, so the rows would read as applied and never reach the
+//! device. The same Apply goes through once the link is back. A list ADD or REMOVE needs no link,
+//! since the phone's engine holds the list.
+//!
 //! **A live Apply holds the form it applied until the device's reports show it.** The device
 //! reports a row a status or two after the engine sends it, so a fresh seed would show the old
 //! value, clean, and a step would start from it. The applied form is both the form and its seed
@@ -175,7 +181,7 @@ pub struct RowCard {
     pub can_step_down: bool,
     /// A step up changes it.
     pub can_step_up: bool,
-    /// What its staged value means: wardrive esp on is `open to any phone in range`.
+    /// What its staged value means: wardrive esp on is `any phone in range can connect`.
     pub note: Option<TextLine>,
 }
 
@@ -1789,8 +1795,8 @@ mod tests {
         assert_eq!(
             notice.map(|line| line.text).as_deref(),
             Some(
-                "unsaved device settings were discarded and SD card not formatted: the device \
-                 disconnected"
+                "wartui discarded the unsaved device settings and did not format the SD card: the \
+                 device disconnected"
             )
         );
     }

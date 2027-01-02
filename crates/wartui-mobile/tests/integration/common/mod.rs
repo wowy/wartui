@@ -240,6 +240,7 @@ impl Radio for Unlocated {
 pub struct Picking {
     asked: Mutex<Vec<Option<[u8; 2]>>>,
     closes: Notify,
+    changes: Notify,
     outcome: Mutex<Option<Result<Option<Sighting>, RadioError>>>,
 }
 
@@ -254,6 +255,11 @@ impl Picking {
         *self.outcome.lock().expect("the outcome") = Some(outcome);
         self.closes.notify_one();
     }
+
+    /// Say the OS added or removed a device set up with the app.
+    pub fn change(&self) {
+        self.changes.notify_one();
+    }
 }
 
 impl DevicePicker for Picking {
@@ -263,6 +269,10 @@ impl DevicePicker for Picking {
             self.closes.notified().await;
             self.outcome.lock().expect("the outcome").take().expect("an outcome")
         })
+    }
+
+    fn changed(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.changes.notified())
     }
 }
 
@@ -396,7 +406,17 @@ pub fn captures(dir: &Path) -> Vec<String> {
 /// A simulated fleet of `nodes` behind a link a test drops and restores: while `down` holds
 /// `true` the link reads as down and nothing crosses it, and when it turns `false` the bridge
 /// announces itself again, as a transport that reconnects reports it.
-pub fn relayed(nodes: u8, mut down: watch::Receiver<bool>) -> LinkHandle {
+pub fn relayed(nodes: u8, down: watch::Receiver<bool>) -> LinkHandle {
+    relayed_noting(nodes, down, Arc::default())
+}
+
+/// [`relayed`], noting in `sent` every command the app gives the link, up or down. One given while
+/// the link is down is lost, as Bluetooth drops what was queued before the device's `Ready`.
+pub fn relayed_noting(
+    nodes: u8,
+    mut down: watch::Receiver<bool>,
+    sent: Arc<Mutex<Vec<HostToBridge>>>,
+) -> LinkHandle {
     let mut sim = fleet(nodes);
     let (handle, mut plumbing) = link_pair();
     tokio::spawn(async move {
@@ -416,6 +436,7 @@ pub fn relayed(nodes: u8, mut down: watch::Receiver<bool>) -> LinkHandle {
                 command = plumbing.commands.recv() => {
                     let Some(command) = command else { break };
                     plumbing.commands.done(1);
+                    sent.lock().expect("the commands sent").push(command.clone());
                     if !dropped {
                         let _ = sim.send_bulk(command);
                     }

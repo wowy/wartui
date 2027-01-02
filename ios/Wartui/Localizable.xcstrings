@@ -4,6 +4,9 @@
     "%@ %lld" : {
       "comment" : "A run of a band's channels, by the band's name and the run's first channel: 5 GHz 36."
     },
+    "%lld dB-Hz" : {
+      "comment" : "How well a satellite is heard: 38 dB-Hz."
+    },
     "%lld sightings" : {
       "comment" : "VoiceOver's value for a bar of the channel chart.",
       "localizations" : {
@@ -42,6 +45,9 @@
     "5 GHz" : {
       "comment" : "The 5 GHz band's name, under the channel chart and beside its count."
     },
+    "APPLY" : {
+      "comment" : "The button that sends the changes to the device's settings to it."
+    },
     "BLE sightings" : {
       "comment" : "The summary's row for the Bluetooth sightings recorded."
     },
@@ -51,11 +57,14 @@
     "Captures" : {
       "comment" : "A tab: the captures stored."
     },
+    "DISCARD" : {
+      "comment" : "The button that drops the changes to the device's settings."
+    },
     "DISCONNECT" : {
       "comment" : "The button that closes the link to the device."
     },
     "DONE" : {
-      "comment" : "The button that puts a capture's summary away."
+      "comment" : "The button that puts a capture's summary away, and the one that closes the device's settings."
     },
     "Device" : {
       "comment" : "A tab: the wartui device."
@@ -66,6 +75,15 @@
     "FIND DEVICES IN %lld S" : {
       "comment" : "The button that finds devices, locked for this many more seconds."
     },
+    "FORGET ALL PAIRINGS" : {
+      "comment" : "The button that asks to have the device forget every phone and computer paired with it."
+    },
+    "FORMAT SD CARD" : {
+      "comment" : "The button that asks to erase the device's SD card."
+    },
+    "It goes off for a second, then boots again." : {
+      "comment" : "What a power-cycle does to the node, in its confirmation."
+    },
     "Map" : {
       "comment" : "A tab: the map."
     },
@@ -74,6 +92,15 @@
     },
     "OPEN SCAN" : {
       "comment" : "The button that opens the Scan tab, where a capture is started."
+    },
+    "POWER-CYCLE %@" : {
+      "comment" : "The button that power-cycles a node, by its label: POWER-CYCLE N4."
+    },
+    "Power-cycle %@?" : {
+      "comment" : "The title of a power-cycle's confirmation, by the node's label: Power-cycle N4?"
+    },
+    "QWIIC GPS receiver" : {
+      "comment" : "The title of the card for the GPS receiver on the device. QWIIC is the port's label on the case."
     },
     "SIMULATE" : {
       "comment" : "A debug build's button that connects a simulated device."
@@ -123,6 +150,12 @@
     "about %@" : {
       "comment" : "VoiceOver's reading of a unique count, which is an estimate: about 1,204."
     },
+    "address" : {
+      "comment" : "A node's row for the last two octets of its address."
+    },
+    "batches lost" : {
+      "comment" : "A node's row for its batches of sightings lost on the way to the device."
+    },
     "channel" : {
       "comment" : "VoiceOver's name for the channel chart's horizontal axis."
     },
@@ -133,7 +166,7 @@
       "comment" : "VoiceOver's name for a bar of the channel chart: its channel, then its band."
     },
     "channels" : {
-      "comment" : "The channel chart's title."
+      "comment" : "The channel chart's title, and the device setting for the channels its nodes scan."
     },
     "chart style" : {
       "comment" : "VoiceOver's name for the switch between the channel chart's styles."
@@ -141,8 +174,20 @@
     "commit" : {
       "comment" : "The commit the app was built from, on the about card."
     },
+    "device settings" : {
+      "comment" : "The title of the device's settings, and VoiceOver's name for the gear that opens them."
+    },
+    "fan" : {
+      "comment" : "The device setting for its fan's speed."
+    },
     "file" : {
       "comment" : "The summary's row for the capture file's name."
+    },
+    "firmware" : {
+      "comment" : "A node's row for its firmware's version."
+    },
+    "gps update rate" : {
+      "comment" : "The device setting for how often its GPS receiver gives a position."
     },
     "last used" : {
       "comment" : "Marks the paired device the app connected to last."
@@ -156,6 +201,9 @@
     "not connected" : {
       "comment" : "The title of the card that says why a device did not connect."
     },
+    "not tracked" : {
+      "comment" : "A satellite the GPS receiver knows of and does not hear."
+    },
     "paired devices" : {
       "comment" : "The title of the card that lists the devices set up on this phone."
     },
@@ -165,8 +213,53 @@
     "rows written" : {
       "comment" : "The summary's row for the rows written to the capture file."
     },
+    "satellites" : {
+      "comment" : "Opens the list of the satellites the GPS receiver sees."
+    },
+    "scan plan" : {
+      "comment" : "The device setting for how it shares the channels among its nodes."
+    },
+    "scans" : {
+      "comment" : "A node's row for the channels it scans."
+    },
+    "sd debug log" : {
+      "comment" : "The device setting for a debug log on its SD card."
+    },
+    "sd speed" : {
+      "comment" : "The device setting for how fast it drives its SD card."
+    },
+    "sightings" : {
+      "comment" : "A node's row for the sightings it reported."
+    },
+    "sparse nodes" : {
+      "comment" : "The device setting for how many nodes the weighted scan plan keeps for the channels with little on them."
+    },
+    "status" : {
+      "comment" : "A node's row for how it is doing, such as alive or stale."
+    },
+    "supply" : {
+      "comment" : "A node's row for its power supply, shown when it dropped."
+    },
+    "tap a node" : {
+      "comment" : "What stands beside the device's screen on an iPad until a node is tapped."
+    },
+    "temperature" : {
+      "comment" : "A node's row for its temperature."
+    },
+    "the device forgets every phone and computer, this iPad included. you then pair each one again." : {
+      "comment" : "Under FORGET ALL PAIRINGS, on an iPad."
+    },
+    "the device forgets every phone and computer, this iPhone included. you then pair each one again." : {
+      "comment" : "Under FORGET ALL PAIRINGS, on an iPhone."
+    },
     "time" : {
       "comment" : "The summary's row for how long the capture ran."
+    },
+    "to pair another phone or computer, disconnect this iPad, power-cycle the device, then pair within 2 minutes." : {
+      "comment" : "Under how many pairings the device holds, on an iPad."
+    },
+    "to pair another phone or computer, disconnect this iPhone, power-cycle the device, then pair within 2 minutes." : {
+      "comment" : "Under how many pairings the device holds, on an iPhone."
     },
     "unique APs" : {
       "comment" : "The caption of the count of Wi-Fi access points heard."
@@ -174,11 +267,17 @@
     "unique BLE" : {
       "comment" : "The caption of the count of Bluetooth devices heard."
     },
+    "used" : {
+      "comment" : "Marks a satellite the position comes from."
+    },
     "version" : {
       "comment" : "The app's version, on the about card."
     },
     "waited %@" : {
       "comment" : "How long the capture has waited for a position. The argument is a clock: 0:00:12."
+    },
+    "wardrive esp" : {
+      "comment" : "The device setting that lets a wardriving app on any phone connect to it. WardriveESP is that app's protocol."
     },
     "wartui device" : {
       "comment" : "What the accessory picker searches for. Each device it finds has a name of its own."

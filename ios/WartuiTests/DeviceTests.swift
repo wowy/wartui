@@ -72,6 +72,26 @@
           }))
     }
 
+    @Test func `FIND DEVICES is the green button when no TRY AGAIN shows`() {
+      let retryless = device {
+        $0.connect.problem = SampleModel.problem.device.connect.problem
+        $0.connect.problem?.bridge = nil
+      }
+
+      #expect(DeviceAction.findDevices.isGreen(in: device()))
+      #expect(DeviceAction.findDevices.isGreen(in: retryless))
+    }
+
+    @Test func `FIND DEVICES is not the green button when TRY AGAIN shows`() {
+      #expect(!DeviceAction.findDevices.isGreen(in: SampleModel.problem.device))
+    }
+
+    @Test(arguments: [DeviceAction.simulate, .cancel, .disconnect])
+    func `other device actions are never the green button`(action: DeviceAction) {
+      #expect(!action.isGreen(in: device()))
+      #expect(!action.isGreen(in: SampleModel.problem.device))
+    }
+
     @Test func `find hint stands by FIND DEVICES alone`() {
       let hint = TextLine(text: "power-cycle it", tone: .hint)
       let hinted = device { $0.connect.findHint = hint }
@@ -119,7 +139,7 @@
   @MainActor
   struct DeviceNoticeTests {
     private let lost = Notice(
-      id: 1, line: TextLine(text: "this phone no longer has a pairing", tone: .fault))
+      id: 1, line: TextLine(text: "this iPhone forgot the device", tone: .fault))
 
     @Test func `device tab leaves out a notice its problem repeats`() {
       var device = SampleModel.problem.device
@@ -139,6 +159,206 @@
       let nearby = NearbyBridge(name: "wartui 96:C4", key: "96:C4", remembered: false)
 
       #expect(nearby.connect == .connect(bridge: "96:C4"))
+    }
+  }
+
+  @MainActor
+  struct NodeTileTests {
+    private func labels(of device: DeviceModel) -> [String?] {
+      device.places.map(\.node?.label)
+    }
+
+    @Test func `places hold every node in its own slot when the carrier is full`() {
+      let device = SampleModel.idle.device
+
+      #expect(device.places.map(\.id) == Array(0..<14))
+      #expect(labels(of: device) == (1...14).map { "N\($0)" })
+    }
+
+    @Test func `place is empty where a slot has no node`() {
+      var device = SampleModel.idle.device
+      device.nodes.remove(at: 3)
+      device.nodes.reverse()
+
+      #expect(
+        labels(of: device) == ["N1", "N2", "N3", nil] + (5...14).map { "N\($0)" })
+    }
+
+    @Test func `places are one for each node, in the core's order, when there is no carrier`() {
+      var device = SampleModel.idle.device
+      device.slots = 0
+      device.nodes = [device.nodes[5], device.nodes[2]]
+
+      #expect(labels(of: device) == ["N6", "N3"])
+      #expect(device.places.map(\.id) == [0, 1])
+      #expect(SampleModel.noDevice.device.places.isEmpty)
+    }
+
+    @Test func `node reads as its label and its status to VoiceOver`() {
+      let nodes = SampleModel.connected.device.nodes
+
+      #expect(nodes[2...3].map(\.spoken) == ["N3, alive", "N4, stale"])
+    }
+
+    @Test(arguments: [
+      (Tone.text, false), (.hint, false), (.ok, false), (.warning, true), (.fault, true),
+    ])
+    func `node is marked when its status is a warning or a fault`(tone: Tone, isMarked: Bool) {
+      var node = SampleModel.idle.device.nodes[0]
+      node.status.tone = tone
+
+      #expect(node.isMarked == isMarked)
+    }
+  }
+
+  @MainActor
+  struct NodeChoiceTests {
+    private let nodes = SampleModel.connected.device.nodes
+    private let n4 = NodeChoice(slot: 3)
+
+    @Test func `node choice shows nothing until its node has joined a run that others are in`() {
+      let joining = SampleModel.joining.device.nodes
+
+      #expect(!joining.isEmpty)
+      #expect(n4.node(among: joining) == nil)
+      #expect(n4.node(among: nodes)?.label == "N4")
+    }
+
+    @Test func `node choice finds its node by the slot and not by the tile`() {
+      var moved = nodes
+      moved[0].slot = 3
+      moved[3].slot = 0
+
+      #expect(n4.node(among: moved)?.label == "N1")
+    }
+  }
+
+  @MainActor
+  struct NodeRowsTests {
+    private let stale = SampleModel.connected.device.nodes[3]
+
+    private func words(_ node: NodeCard) -> [String] {
+      ValueRow.rows(of: node).map { "\($0.label): \($0.value)" }
+    }
+
+    @Test func `node's rows leave out the temperature and the supply when the core gives none`() {
+      var node = stale
+      node.temperature = nil
+      node.supply = nil
+
+      #expect(
+        words(node) == [
+          "status: stale", "address: 57:84", "firmware: v0.14.2", "scans: 1-11,36-48",
+          "sightings: \(48_912.formatted())", "batches lost: 0",
+        ])
+    }
+
+    @Test func `node's rows hold the temperature and the supply when the core gives them`() {
+      var node = stale
+      node.supply = TextLine(text: "supply dropped", tone: .warning)
+
+      #expect(
+        words(node) == [
+          "status: stale", "address: 57:84", "firmware: v0.14.2", "scans: 1-11,36-48",
+          "temperature: 52 °C", "supply: supply dropped",
+          "sightings: \(48_912.formatted())", "batches lost: 0",
+        ])
+    }
+
+    @Test func `node's rows wear the tones the core gives`() {
+      var node = stale
+      node.firmware.tone = .warning
+      node.temperature = TextLine(text: "71 °C, hot", tone: .fault)
+
+      let tones = ValueRow.rows(of: node).map(\.tone)
+
+      #expect(tones == [.warning, .text, .warning, .text, .fault, .text, .text])
+    }
+  }
+
+  struct SkyWatchTests {
+    /// A watch on the tab in front of the operator, with a receiver that talks.
+    private func watch(isOpen: Bool) -> SkyWatch {
+      var watch = SkyWatch(isOpen: isOpen)
+      watch.isScreenShown = true
+      return watch
+    }
+
+    @Test func `sky is asked for when the satellites open and let go when they close`() {
+      var watch = watch(isOpen: false)
+      #expect(watch.report(isTabInFront: true, hasReceiver: true, isForeground: true) == nil)
+
+      watch.isOpen = true
+      #expect(
+        watch.report(isTabInFront: true, hasReceiver: true, isForeground: true) == .showSky(true))
+
+      watch.isOpen = false
+      #expect(
+        watch.report(isTabInFront: true, hasReceiver: true, isForeground: true) == .showSky(false))
+    }
+
+    @Test func `sky is let go when the tab is left and asked for again on the way back`() {
+      var watch = watch(isOpen: true)
+      #expect(
+        watch.report(isTabInFront: true, hasReceiver: true, isForeground: true) == .showSky(true))
+
+      watch.isScreenShown = false
+      #expect(
+        watch.report(isTabInFront: true, hasReceiver: true, isForeground: true) == .showSky(false))
+
+      watch.isScreenShown = true
+      #expect(
+        watch.report(isTabInFront: true, hasReceiver: true, isForeground: true) == .showSky(true))
+    }
+
+    /// iOS makes the connected screen while its tab is away, and says that it appeared.
+    @Test func `sky waits for the tab when the device connects behind another`() {
+      var watch = watch(isOpen: true)
+
+      let told = [false, true, false].map {
+        watch.report(isTabInFront: $0, hasReceiver: true, isForeground: true)
+      }
+
+      #expect(told == [nil, .showSky(true), .showSky(false)])
+    }
+
+    @Test func `sky is let go when the receiver goes and asked for again when it is back`() {
+      var watch = watch(isOpen: true)
+
+      let told = [true, false, true].map {
+        watch.report(isTabInFront: true, hasReceiver: $0, isForeground: true)
+      }
+
+      #expect(told == [.showSky(true), .showSky(false), .showSky(true)])
+    }
+
+    @Test func `sky is let go when the app leaves the foreground and asked for again after`() {
+      var watch = watch(isOpen: true)
+
+      let told = [true, false, true].map {
+        watch.report(isTabInFront: true, hasReceiver: true, isForeground: $0)
+      }
+
+      #expect(told == [.showSky(true), .showSky(false), .showSky(true)])
+    }
+
+    @Test func `core is told nothing twice in a row`() {
+      var watch = watch(isOpen: true)
+      let states = [(true, true), (true, true), (false, true), (false, false), (true, false)]
+
+      let told = states.map {
+        watch.report(isTabInFront: true, hasReceiver: $0.0, isForeground: $0.1)
+      }
+
+      #expect(told == [.showSky(true), nil, .showSky(false), nil, nil])
+    }
+
+    @Test func `closed satellites ask for nothing when the tab comes and goes`() {
+      var watch = watch(isOpen: false)
+      #expect(watch.report(isTabInFront: true, hasReceiver: true, isForeground: true) == nil)
+
+      watch.isScreenShown = false
+      #expect(watch.report(isTabInFront: true, hasReceiver: false, isForeground: false) == nil)
     }
   }
 #endif

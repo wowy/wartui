@@ -11,7 +11,7 @@ rules as the terminal (`crates/wartui-app/src/view/mod.rs`).
 | The phone implements | The phone calls |
 |---|---|
 | `RadioDriver` | `Radio`: `heard`, `completed`, `notified`, `dropped` |
-| `PickerDriver`, on iOS alone | `Radio.withPicker`, answered through `Radio.completed` |
+| `PickerDriver`, on iOS alone | `Radio.withPicker`, answered through `Radio.completed`, and `Radio.devicesChanged` |
 | (nothing) | `WartuiApp`: `start`, `send`, `model`, `nextModel`, `nextTrail`, `territoryTile`, `shutdown` |
 | | `UsbPorts`: `attach`, `detach`, the phone's USB port, which `WartuiApp` opens |
 | `SettingsStore` | `Settings`: `open`, `unsaved` |
@@ -63,9 +63,9 @@ the app keeps that is not a capture:
 `territories.db`, the WDGWars territory cache, and under `firmware/` the release images UPDATE
 downloads. On Android `dataDir` is the files directory, since the cache directory may be emptied
 under an open connection. `form` (a phone or a tablet) and `platform` (Android or iOS) say what the
-app runs on, and neither has a default: the model's lines name it, "this phone" or "this iPad". On
-Android, `WartuiApp.start` throws `AppException.NoTempDir` until the
-app sets `SQLITE_TMPDIR` (§ "Packaging").
+app runs on, and neither has a default: the model's lines name it, as "this phone",
+"this iPhone" or "this iPad". On Android, `WartuiApp.start` throws `AppException.NoTempDir` until
+the app sets `SQLITE_TMPDIR` (§ "Packaging").
 
 The Map tab's WDGWars territories ride `MapModel.territory`: the overlay's `state`, a `line`
 wording it when something is in the way, the oldest stored tile's `age` in view, the `told` last
@@ -339,8 +339,12 @@ of it is refused with a notice, and `AllNew` leaves it out.
     `mayPair` is.
   - `known` lists the devices set up, each with its `id`. The OS lists no service data, so the
     adapter keeps each `id` itself. The core asks before any scan too: at a start that connects
-    nothing, and each time a connect or a link ends. Hold the request while the OS has no list yet:
-    the core waits 5 s.
+    nothing, each time a connect or a link ends, and after `Radio.devicesChanged`. Hold the request
+    while the OS has no list yet: the core waits 5 s.
+  - Call `Radio.devicesChanged` when the OS adds or removes a device set up with the app outside a
+    pick, as when the operator forgets one in Settings. Update what `known` lists first. The core
+    then asks for the list again, unless a device is connected, being connected or searched for.
+    A call during a pick does no harm, since the core lists the devices again when the pick ends.
   - A lost bond the OS does not name may show as a link that drops right after it connects, before
     `discover` answers. Report `RadioErrorKind.PeerForgotBond` only when that repeats, since range
     ends a link too.

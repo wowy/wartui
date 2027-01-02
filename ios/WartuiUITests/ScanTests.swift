@@ -22,6 +22,16 @@ extension AppUITests {
       #expect(fixture.app.buttons["STOP"].exists)
     }
 
+    @Test func `summary's row is one element with its label and its spoken value`() {
+      fixture.launch("scan-summary")
+      defer { fixture.app.terminate() }
+
+      #expect(fixture.appears(fixture.element("rows written")))
+      #expect(fixture.element("rows written").value as? String == 55_116.formatted())
+      #expect(fixture.element("2.4 GHz").value as? String == "about 412")
+      #expect(!fixture.app.staticTexts["about 412"].exists)
+    }
+
     /// The real core over its simulated device. It waits for no position: a simulated capture has
     /// no source that could give one, so the scan starts at once.
     @Test func `simulated capture runs from START to its summary and back to idle`() {
@@ -34,7 +44,7 @@ extension AppUITests {
       app.buttons["SIMULATE"].tap()
       #expect(fixture.appears(app.staticTexts["simulated"]))
 
-      fixture.tab("Scan").tap()
+      fixture.open(tab: "Scan")
       // Locked until a node is ready.
       #expect(fixture.unlocks(start))
       start.tap()

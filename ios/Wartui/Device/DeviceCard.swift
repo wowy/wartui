@@ -1,23 +1,21 @@
 import SwiftUI
 import WartuiCore
 
-/// The device at a glance: its link, firmware, health and bonds.
+/// The device at a glance: its link, firmware, health and pairings, and a gear that opens its
+/// settings.
 struct DeviceCard: View {
   let card: BridgeCard
+  let openSettings: () -> Void
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
-      ViewThatFits(in: .horizontal) {
-        HStack {
-          TonedText(card.name)
-          Spacer(minLength: 16)
-          TonedText(card.link)
-        }
-        VStack(alignment: .leading, spacing: 8) {
-          TonedText(card.name)
-          TonedText(card.link)
-        }
+      HStack(alignment: .top, spacing: 14) {
+        nameAndLink.frame(minHeight: SettingsButton.side)
+        SettingsButton(action: openSettings)
       }
+      // The gear is taller than the line beside it, so it reaches into the card's padding.
+      .padding(.top, -12)
+      .padding(.trailing, -6)
       DeviceLines(lines: [card.firmware, card.uptime])
       DeviceLines(lines: [card.temperature, card.fan].compactMap(\.self))
       if let sd = card.sd { TonedText(sd) }
@@ -25,12 +23,48 @@ struct DeviceCard: View {
     }
     .padding(Layout.cardPadding)
     .frame(maxWidth: .infinity, alignment: .leading)
-    .glassCard(.lineCard)
+    .glassCard()
+  }
+
+  private var nameAndLink: some View {
+    ViewThatFits(in: .horizontal) {
+      HStack {
+        TonedText(card.name)
+        Spacer(minLength: 16)
+        TonedText(card.link)
+      }
+      VStack(alignment: .leading, spacing: 8) {
+        TonedText(card.name)
+        TonedText(card.link)
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+    }
+  }
+}
+
+/// The gear, in a circle of the system's glass.
+private struct SettingsButton: View {
+  static let side: CGFloat = 44
+
+  let action: () -> Void
+
+  var body: some View {
+    Button(action: action) {
+      Label("device settings", systemImage: "gearshape")
+        .labelStyle(.iconOnly)
+        // The glass adds its own margin, which brings the circle to `side`.
+        .frame(minWidth: 30, minHeight: 30)
+    }
+    .buttonStyle(.glass)
+    .buttonBorderShape(.circle)
+    .themeFont(.button)
+    .foregroundStyle(.text)
+    .frame(minWidth: Self.side, minHeight: Self.side)
   }
 }
 
 /// Lines that share a row while they fit.
-private struct DeviceLines: View {
+struct DeviceLines: View {
   let lines: [TextLine]
 
   var body: some View {
@@ -46,3 +80,16 @@ private struct DeviceLines: View {
     ForEach(Array(lines.enumerated()), id: \.offset) { _, line in TonedText(line) }
   }
 }
+
+#if DEBUG
+  #Preview {
+    if let card = SampleModel.connected.device.bridge {
+      GlassEffectContainer { DeviceCard(card: card) {} }
+        .padding()
+        .themeFont(.body)
+        .foregroundStyle(.text)
+        .screenGround()
+        .tint(.wifi)
+    }
+  }
+#endif

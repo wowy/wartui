@@ -47,7 +47,9 @@
 //! ([`Radio::with_picker`]), and the app core shows it in place of a survey
 //! (`wartui_mobile::picker`). It belongs to the radio because its answers are the radio's: a pick
 //! is a request like the others, answered through [`Radio::completed`], and the device picked is
-//! read as a sighting is, so its octets are known when the radio lists it later.
+//! read as a sighting is, so its octets are known when the radio lists it later. A device set up or
+//! forgotten outside a pick, as in the phone's settings, is the OS's news alone: the phone says so
+//! through [`Radio::devices_changed`], and the app core lists the devices again.
 //!
 //! **Nothing here retries, times out or decides.** The driver in `wartui-bridge` does, so a phone
 //! and a desktop follow one policy. No lock is held across a call into the phone's code.
@@ -60,7 +62,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use futures_util::future::BoxFuture;
 use futures_util::stream::{self, BoxStream};
 use futures_util::{FutureExt as _, StreamExt as _};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot};
 use wartui_bridge::pipe::{
     self, Connected, Connection, Incoming, RadioError, RadioErrorKind, RadioTraits, Recalled,
     Sighting, WriteKind,
@@ -299,6 +301,8 @@ struct Inner {
     driver: Arc<dyn RadioDriver>,
     /// The phone's device picker, where it has one.
     picker: Option<Arc<dyn PickerDriver>>,
+    /// Holds one permit once the devices set up changed, until the app core next waits for it.
+    changes: Notify,
     /// The last request id given; the first is 1.
     requests: AtomicU64,
     state: Mutex<State>,
@@ -412,12 +416,22 @@ impl Radio {
             subscription.incoming.dropped(error);
         }
     }
+
+    /// The phone's OS added or removed a device set up with the app, outside a pick, as when the
+    /// operator forgets one in the phone's settings. The app then asks for the list again
+    /// ([`RadioDriver::known`]). A call during a pick does no harm, since the app lists the devices
+    /// again when the pick ends. Only a phone with a [`PickerDriver`] calls it. Returns at once.
+    pub fn devices_changed(&self) {
+        tracing::debug!("the devices set up changed");
+        self.inner.changes.notify_one();
+    }
 }
 
 impl Radio {
     fn over(driver: Arc<dyn RadioDriver>, picker: Option<Arc<dyn PickerDriver>>) -> Arc<Self> {
         let requests = AtomicU64::new(0);
-        let inner = Inner { driver, picker, requests, state: Mutex::default() };
+        let state = Mutex::default();
+        let inner = Inner { driver, picker, changes: Notify::new(), requests, state };
         Arc::new(Self { inner: Arc::new(inner) })
     }
 
@@ -662,6 +676,10 @@ impl DevicePicker for PhonePicker {
             }
         }
         .boxed()
+    }
+
+    fn changed(&self) -> BoxFuture<'_, ()> {
+        self.radio.changes.notified().boxed()
     }
 }
 

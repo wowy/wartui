@@ -114,7 +114,10 @@ actor BluetoothDriver {
     case .added(let accessory):
       forgetBondDrops(of: accessory.identifier)
       keep(accessory)
-    case .removed(let accessory): ids.remove(accessory.identifier)
+    case .removed(let accessory):
+      // First, since the core asks for the devices set up as soon as it is told.
+      ids.remove(accessory.identifier)
+      sink?.devicesChanged()
     case .setupFailed(let error):
       log.warn(step: "setting a device up in the picker", error: error)
     case .pickerDismissed: finishPicking(.picked(device: picking?.added))

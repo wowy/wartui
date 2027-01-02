@@ -42,7 +42,17 @@ struct SecondaryActionButtonStyle: PrimitiveButtonStyle {
   func makeBody(configuration: Configuration) -> some View {
     Button(configuration)
       .buttonStyle(.glass)
+      .modifier(SecondaryLabelColor())
       .actionSize()
+  }
+}
+
+/// Dims the label of a button that takes no tap: plain glass looks the same either way.
+private struct SecondaryLabelColor: ViewModifier {
+  @Environment(\.isEnabled) private var isEnabled
+
+  func body(content: Content) -> some View {
+    content.foregroundStyle(isEnabled ? .text : .textTertiary)
   }
 }
 
@@ -66,6 +76,7 @@ extension View {
     Button("STOP") {}.buttonStyle(.action(.stop))
     Button("STOP") {}.buttonStyle(.action(.stop)).disabled(true)
     Button("OPEN SCAN") {}.buttonStyle(.secondaryAction)
+    Button("OPEN SCAN") {}.buttonStyle(.secondaryAction).disabled(true)
   }
   .padding()
   .screenGround()

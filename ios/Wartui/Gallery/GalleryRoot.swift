@@ -18,6 +18,8 @@
   struct FixtureScreen: View {
     let fixture: Fixture
 
+    @Environment(\.hostForm) private var form
+
     var body: some View {
       switch fixture {
       case .colors: ColorsGallery()
@@ -32,9 +34,28 @@
       case .shellSettings: ShellFixture(tab: .settings)
       case .devicePaired: ShellFixture(tab: .device, model: SampleModel.paired)
       case .deviceConnecting: ShellFixture(tab: .device, model: SampleModel.connecting)
-      case .deviceProblem: ShellFixture(tab: .device, model: SampleModel.problem)
+      case .deviceProblem: ShellFixture(tab: .device, model: SampleModel.problem(on: form))
       case .deviceNotice: ShellFixture(tab: .device, model: SampleModel.disconnected)
       case .deviceSimulated: ShellFixture(tab: .device, model: SampleModel.idle)
+      case .deviceConnected: ShellFixture(tab: .device, model: SampleModel.connected)
+      case .deviceSky:
+        ShellFixture(
+          tab: .device, model: SampleModel.connectedSky, device: DeviceOpening(isSkyOpen: true))
+      case .deviceNode:
+        ShellFixture(
+          tab: .device, model: SampleModel.connected, steps: SampleModel.runsAndReturn,
+          device: DeviceOpening(node: 3))
+      case .deviceSettings:
+        ShellFixture(
+          tab: .device, model: SampleModel.connected, device: DeviceOpening(hasSettingsOpen: true))
+      case .deviceSettingsChanged:
+        ShellFixture(
+          tab: .device, model: SampleModel.settingsChanged,
+          device: DeviceOpening(hasSettingsOpen: true))
+      case .deviceSettingsForget:
+        ShellFixture(
+          tab: .device, model: SampleModel.settingsChanged(on: form),
+          device: DeviceOpening(hasSettingsOpen: true, isForgetAsked: true))
       case .scanIdle: ShellFixture(tab: .scan, model: SampleModel.idle)
       case .scanWaiting: ShellFixture(tab: .scan, model: SampleModel.waiting)
       case .scanRunning: ShellFixture(tab: .scan, model: SampleModel.running)
@@ -54,15 +75,21 @@
   /// The real shell over a fake core, open on one tab.
   private struct ShellFixture: View {
     let tab: AppTab
+    let device: DeviceOpening
     @State private var store: AppStore
 
-    init(tab: AppTab, model: AppModel = SampleModel.noDevice) {
+    init(
+      tab: AppTab, model: AppModel = SampleModel.noDevice, steps: [AppModel] = [],
+      device: DeviceOpening = DeviceOpening()
+    ) {
       self.tab = tab
-      _store = State(initialValue: AppStore(core: FakeAppCore(model)))
+      self.device = device
+      _store = State(initialValue: AppStore(core: FakeAppCore(model, steps: steps)))
     }
 
     var body: some View {
-      Shell(store: store, opening: tab).task { await store.follow() }
+      Shell(store: store, opening: tab, device: device)
+        .task { await store.follow() }
     }
   }
 
