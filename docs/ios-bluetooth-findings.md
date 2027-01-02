@@ -168,10 +168,24 @@ on bridge firmware 3.1.8. The times come from the app's log.
 | Cleared the device's pairings from a computer | Named the lost pairing after the second drop, 3.5 s from the first. A capture stayed open and lost no row |
 | TRY AGAIN after that | iOS asked to remove the device. The picker then paired it in one run of two; the other is the stuck picker in § "Failures" |
 
+## The device's screens
+
+The app with the device's screens, tried on 2027-01-01 on the same iPhone and on an iPad mini (A20
+Pro, iPadOS 27.3.1). These are what the operator saw, and no log was read.
+
+| What the operator did | What happened |
+|---|---|
+| Paired and connected on the iPad | It worked as on the iPhone |
+| Set up a second device, `E6:A0`, with the first still set up | The app listed both, and connected to each |
+| Forgot the device in Settings with the app's list open behind it | It left the list |
+| **Set Up** after the pairing window closed, the picker open throughout | iOS said "Cannot Add Accessory". It gives no reason, and the app adds no line of its own |
+| FORGET ALL PAIRINGS, then TRY AGAIN with no power-cycle | iOS removed the device, and the picker paired it again |
+| Started and stopped a capture with a node open | The node stayed open |
+| Tapped APPLY with the device's power cut | The app said nothing was applied, and kept the change |
+
 ## Not measured
 
-- The window closing while the picker is open.
 - A link lost to range while the picker pairs.
-- An iPad, a second device in the app, or another iOS version.
+- An iOS version before 27.3.
 - The app's 5 s limit against a picker that is really stuck. Only its tests cover it.
 - The picker's own rename, which may stay on the phone.

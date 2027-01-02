@@ -150,6 +150,9 @@ connect it. FIND DEVICES is for a device not set up yet, and iOS's picker hides 
 **A device that does not show is outside its 2 minutes, or connected to something else.** It takes
 one Bluetooth connection at a time. Power-cycle it, then tap FIND DEVICES again.
 
+**`Cannot Add Accessory` in iOS's picker usually means the 2 minutes ran out** while the picker was
+open. Tap Done, power-cycle the device, then tap FIND DEVICES again.
+
 When a connection fails, the `not connected` card says why, and has TRY AGAIN where that helps:
 
 | The card says | What to do |
